@@ -63,6 +63,13 @@ test('POST /api/auth/login returns token for valid credentials', async () => {
       emailVerifiedAt: new Date(),
     };
   });
+  mockPrisma('company', 'findUnique', () => ({
+    id: 'company-1',
+    plan: 'custom',
+    status: 'active',
+    seats: 10,
+    trialEndsAt: null,
+  }));
   mockPrisma('billingAccount', 'findUnique', () => ({
     plan: 'custom',
     status: 'active',
@@ -234,6 +241,13 @@ test('GET /api/auth/me returns current user with valid token', async () => {
     if (where?.id === 'user-1') return user;
     return null;
   });
+  mockPrisma('company', 'findUnique', () => ({
+    id: 'company-1',
+    plan: 'custom',
+    status: 'active',
+    seats: 10,
+    trialEndsAt: null,
+  }));
   mockPrisma('billingAccount', 'findUnique', () => ({
     plan: 'custom',
     status: 'active',

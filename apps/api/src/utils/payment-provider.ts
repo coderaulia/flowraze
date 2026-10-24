@@ -130,6 +130,7 @@ export async function createCheckoutSession(params: CreateCheckoutParams): Promi
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'Accept-Encoding': 'identity',
       'Authorization': authHeader(config.serverKey),
     },
     body: JSON.stringify(payload),
@@ -310,7 +311,10 @@ export async function getTransactionStatus(orderId: string) {
   const url = `${getApiUrl(config.isProduction)}/v2/${orderId}/status`;
 
   const response = await fetch(url, {
-    headers: { Authorization: authHeader(config.serverKey) },
+    headers: {
+      Authorization: authHeader(config.serverKey),
+      'Accept-Encoding': 'identity',
+    },
     signal: AbortSignal.timeout(15_000),
   });
 

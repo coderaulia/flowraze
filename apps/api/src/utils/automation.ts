@@ -1,5 +1,6 @@
 import type { AutomationActionType, AutomationTriggerEvent, Prisma } from '@prisma/client';
 import prisma from '../prisma/index.js';
+import { requireSafeHttpUrl } from './request.js';
 
 const MAX_RETRIES = 3;
 const ACTIVITY_TYPES = ['note', 'call', 'follow_up'] as const;
@@ -154,13 +155,18 @@ async function runSendNotification(companyId: string, _payload: unknown, config:
 }
 
 async function runFireWebhook(_companyId: string, payload: unknown, config: JsonRecord) {
-  const url = requireActionString(config, 'url', 'Webhook URL');
+  const rawUrl = requireActionString(config, 'url', 'Webhook URL');
+  const url = requireSafeHttpUrl(rawUrl, 'Webhook URL');
   const method = typeof config.method === 'string' && ['GET', 'POST', 'PUT', 'PATCH'].includes(config.method.toUpperCase())
     ? config.method.toUpperCase()
     : 'POST';
 
   const body = method === 'GET' ? undefined : JSON.stringify(payload);
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'User-Agent': 'FlowRaze-Automation/1.0' };
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'FlowRaze-Automation/1.0',
+    'Accept-Encoding': 'identity', // Defense-in-depth: disallow Brotli compressed response (CVE-2026-111497)
+  };
 
   if (typeof config.secret === 'string' && config.secret.trim()) {
     headers['X-FlowRaze-Secret'] = config.secret.trim();

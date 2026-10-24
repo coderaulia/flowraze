@@ -33,6 +33,7 @@ export async function processWebhookDelivery(deliveryId: string) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'Accept-Encoding': 'identity', // Defense-in-depth against CVE-2026-111497 Brotli decoder RCE
         'X-FlowRaze-Event': delivery.event,
         'X-FlowRaze-Signature': signWebhookPayload(endpoint.secret, body),
       },

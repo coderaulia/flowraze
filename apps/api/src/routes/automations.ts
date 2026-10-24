@@ -9,6 +9,7 @@ import {
   optionalNonEmptyString,
   requireAtLeastOneField,
   requireObjectBody,
+  requireSafeHttpUrl,
   requireString,
   setIfPresent,
 } from '../utils/request.js';
@@ -85,21 +86,13 @@ function validateActionConfig(actionType: AutomationActionType, value: unknown):
   }
 
   if (actionType === 'fire_webhook') {
-    const url = config.url;
-    if (typeof url !== 'string' || !url.trim()) {
-      throw new AppError(400, 'Webhook URL is required');
-    }
-    try {
-      new URL(url.trim());
-    } catch {
-      throw new AppError(400, 'Webhook URL is not valid');
-    }
+    const safeUrl = requireSafeHttpUrl(config.url, 'Webhook URL');
     const method = typeof config.method === 'string' ? config.method.toUpperCase() : 'POST';
     if (!['GET', 'POST', 'PUT', 'PATCH'].includes(method)) {
       throw new AppError(400, 'Webhook method must be GET, POST, PUT, or PATCH');
     }
     const secret = typeof config.secret === 'string' ? config.secret.trim() : undefined;
-    return { url: url.trim(), method, ...(secret ? { secret } : {}) };
+    return { url: safeUrl, method, ...(secret ? { secret } : {}) };
   }
 
   throw new AppError(400, 'Action type is invalid');

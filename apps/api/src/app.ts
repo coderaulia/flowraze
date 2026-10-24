@@ -48,7 +48,25 @@ export function createApp() {
     },
     credentials: true,
   }));
-  app.use(express.json({ limit: '2mb' }));
+  // Defense-in-depth against CVE-2026-111497 (Brotli decoder buffer overflow / Node2Shell):
+  // 1. Explicitly reject request bodies with Brotli or malformed encodings before parsing
+  app.use((req, res, next) => {
+    const encoding = req.headers['content-encoding'];
+    if (encoding) {
+      const lower = encoding.toLowerCase();
+      if (lower.includes('br') || lower.includes('\0') || lower.includes('%00')) {
+        return res.status(415).json({
+          success: false,
+          error: 'Compressed or Brotli-encoded request bodies are not supported',
+          code: 'UNSUPPORTED_MEDIA_ENCODING',
+        });
+      }
+    }
+    next();
+  });
+
+  // 2. Disable body inflation in express.json to prevent calling zlib/brotli decoders for JSON payloads
+  app.use(express.json({ limit: '2mb', inflate: false }));
 
   app.use('/api/admin', adminRoutes);
   app.use('/api/auth', authRoutes);

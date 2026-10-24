@@ -31,7 +31,7 @@ FlowRaze is a multi-tenant CRM and operations analytics platform for growing sal
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 22.23.4+ or 24.22.1+ (LTS) — Patched against CVE-2026-111497 (Brotli RCE)
 - npm 9+
 - PostgreSQL 14+
 

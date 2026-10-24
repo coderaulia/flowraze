@@ -69,24 +69,36 @@ function mockManagerTeam() {
 }
 
 function mockPlan(plan = 'growth', seats = 10) {
+  const account = { id: 'company-a', plan, status: 'active', seats, trialEndsAt: null };
+  mockPrisma('company', 'findUnique', (args) => {
+    const where = (args as { where?: { id?: string } }).where;
+    assert.equal(where?.id, companyId);
+    return account;
+  });
   mockPrisma('billingAccount', 'findUnique', (args) => {
     const where = (args as { where?: { companyId?: string } }).where;
     assert.equal(where?.companyId, companyId);
-    return { plan, status: 'active', seats };
+    return account;
   });
 }
 
 function mockExpiredTrial() {
+  const account = {
+    id: 'billing-a',
+    plan: 'growth',
+    status: 'trialing',
+    seats: 10,
+    trialEndsAt: new Date('2020-01-01T00:00:00Z'),
+  };
+  mockPrisma('company', 'findUnique', (args) => {
+    const where = (args as { where?: { id?: string } }).where;
+    assert.equal(where?.id, companyId);
+    return account;
+  });
   mockPrisma('billingAccount', 'findUnique', (args) => {
     const where = (args as { where?: { companyId?: string } }).where;
     assert.equal(where?.companyId, companyId);
-    return {
-      id: 'billing-a',
-      plan: 'growth',
-      status: 'trialing',
-      seats: 10,
-      trialEndsAt: new Date('2020-01-01T00:00:00Z'),
-    };
+    return account;
   });
   mockPrisma('billingAccount', 'update', (args) => {
     const where = (args as { where?: { id?: string } }).where;
@@ -263,10 +275,16 @@ async function verifyEmployeeCampaignWriteDenied() {
 }
 
 function mockFullSeats() {
+  const account = { id: 'company-a', plan: 'starter', status: 'active', seats: 5, trialEndsAt: null };
+  mockPrisma('company', 'findUnique', (args) => {
+    const where = (args as { where?: { id?: string } }).where;
+    assert.equal(where?.id, companyId);
+    return account;
+  });
   mockPrisma('billingAccount', 'findUnique', (args) => {
     const where = (args as { where?: { companyId?: string } }).where;
     assert.equal(where?.companyId, companyId);
-    return { plan: 'starter', status: 'active', seats: 5 };
+    return account;
   });
   mockPrisma('user', 'count', (args) => {
     const where = (args as { where?: { companyId?: string; isActive?: boolean } }).where;

@@ -6,11 +6,41 @@ This guide covers deploying FlowRaze on a Linux VPS (Ubuntu 22.04) using PM2 for
 
 Install the following on your server:
 
-- Node.js 18+
-- npm 9+
+- Node.js 22.23.4+ or 24.22.1+ (LTS) — *Required: patches critical CVE-2026-111497 Brotli RCE & October 2026 security flaws*
+- npm 9+ or pnpm 8+
 - PostgreSQL 14+
 - Nginx
 - PM2 — `npm install -g pm2`
+
+### Security Advisory & Required Node.js Upgrades (October 2026)
+
+All production nodes must run an updated Node.js runtime. Earlier versions (including all Node.js 18 and 20 builds which are EOL) are vulnerable to:
+- **CVE-2026-111497 (High / "Node2Shell"):** Out-of-bounds write in Node's bundled Brotli decoder leading to Remote Code Execution (RCE) via untrusted compressed data.
+- **CVE-2026-106069 & CVE-2026-105483 (High):** TLS certificate hostname verification bypasses via loose IP resolution or fullwidth unicode digits.
+- **CVE-2026-105482 (High):** `dns.resolve` silent hostname truncation via NUL byte (`\0`) injection.
+- **CVE-2026-105481 (Medium):** Keep-alive socket response race condition.
+
+**Upgrading Node.js on Ubuntu/Debian:**
+
+Via NodeSource (Node.js 24 LTS):
+```bash
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt-get install -y nodejs
+node -v # Verify version is >= v24.22.1
+```
+
+Or via NVM:
+```bash
+nvm install 24.22.1
+nvm use 24.22.1
+nvm alias default 24.22.1
+```
+
+**FlowRaze Application-Level Mitigations Active in Codebase:**
+1. **Inbound Brotli Rejection:** Express middleware automatically rejects requests with `Content-Encoding: br` (or containing NUL characters) with HTTP `415 Unsupported Media Type`, and `express.json` is set to `inflate: false`.
+2. **Outbound Brotli Disablement:** All outbound HTTP requests (webhooks, workflow automation calls, Midtrans API requests) explicitly send `Accept-Encoding: identity`, preventing rogue remote endpoints from returning Brotli payloads.
+3. **Safe URL Validation:** All user-provided webhook and automation targets are sanitized using `requireSafeHttpUrl`, blocking NUL bytes (`\0`), fullwidth unicode characters, non-canonical IPv4 octal/hex notations, and loopback/cloud-metadata SSRF vectors.
+4. **Socket Timeout Alignment:** Node HTTP server keep-alive timeouts are configured to `keepAliveTimeout = 65000` and `headersTimeout = 66000` (exceeding standard Nginx 60s proxy timeouts) to prevent keep-alive socket reuse race conditions.
 
 ## 1. Database Setup
 

@@ -7,6 +7,7 @@ import {
   optionalNonEmptyString,
   requireAtLeastOneField,
   requireObjectBody,
+  requireSafeHttpUrl,
   requireString,
   setIfPresent,
 } from '../utils/request.js';
@@ -21,19 +22,7 @@ const WEBHOOK_EVENTS = ['lead_created', 'deal_created', 'deal_won', 'activity_cr
 router.use(authenticate, requireAdmin());
 
 function requireHttpUrl(value: unknown) {
-  if (typeof value !== 'string' || value.trim() === '') {
-    throw new AppError(400, 'URL is required');
-  }
-
-  try {
-    const url = new URL(value.trim());
-    if (!['http:', 'https:'].includes(url.protocol)) {
-      throw new Error('Unsupported protocol');
-    }
-    return url.toString();
-  } catch {
-    throw new AppError(400, 'URL must be a valid http(s) URL');
-  }
+  return requireSafeHttpUrl(value, 'Webhook URL');
 }
 
 router.get('/', async (req: AuthRequest, res, next) => {

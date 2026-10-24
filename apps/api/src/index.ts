@@ -63,6 +63,12 @@ const server = app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
 });
 
+// Configure keep-alive and timeout values to coordinate with reverse proxies
+// and prevent premature socket reuse / race condition issues (CVE-2026-105481)
+server.keepAliveTimeout = 65000; // 65s (longer than typical 60s proxy timeouts)
+server.headersTimeout = 66000;   // 66s (must be higher than keepAliveTimeout)
+server.requestTimeout = 30000;   // 30s max request duration to prevent stalled sockets
+
 // Webhook retry processor — every 60 seconds
 const webhookInterval = setInterval(runWebhookProcessor, 60 * 1000);
 

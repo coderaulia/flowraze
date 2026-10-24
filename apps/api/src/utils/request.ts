@@ -173,7 +173,22 @@ export function requiredDate(value: unknown): Date {
 // ─── Email & URL Validators ──────────────────────────────────────────────────
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const URL_REGEX = /^https?:\/\/[^\s/$.?#].[^\s]*$/i;
+// Reject fullwidth unicode chars (U+FF01 to U+FF5E) which cause TLS hostname bypasses (CVE-2026-105483)
+const FULLWIDTH_REGEX = /[\uFF01-\uFF5E]/;
+
+function hasControlCharacters(str: string): boolean {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if ((code >= 0 && code <= 31) || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface SafeUrlOptions {
+  allowLocalhost?: boolean;
+}
 
 export function requireEmail(
   source: Record<string, unknown>,
@@ -206,7 +221,107 @@ export function optionalEmail(value: unknown, label = 'Email'): string | undefin
   return trimmed;
 }
 
-export function optionalUrl(value: unknown, label = 'URL'): string | undefined {
+export function validateSafeUrl(urlString: string, label = 'URL', options: SafeUrlOptions = {}): string {
+  if (typeof urlString !== 'string' || !urlString.trim()) {
+    throw new AppError(400, `${label} is required`);
+  }
+
+  const trimmed = urlString.trim();
+
+  // Guard against NUL byte truncation in dns.resolve (CVE-2026-105482)
+  if (trimmed.includes('\0') || trimmed.toLowerCase().includes('%00')) {
+    throw new AppError(400, `${label} contains invalid null byte characters`);
+  }
+
+  // Guard against TLS certificate hostname bypass via fullwidth characters/digits (CVE-2026-105483)
+  if (FULLWIDTH_REGEX.test(trimmed)) {
+    throw new AppError(400, `${label} contains invalid fullwidth characters`);
+  }
+
+  // Guard against control character injection
+  if (hasControlCharacters(trimmed)) {
+    throw new AppError(400, `${label} contains invalid control characters`);
+  }
+
+  // Check for non-canonical IPv4 notation (e.g. leading zeros 0177.0.0.1 or hex 0x7f.0.0.1) before URL normalizes it (CVE-2026-106069)
+  const hostMatch = trimmed.match(/^https?:\/\/([^/?#:]+)/i);
+  const rawHost = hostMatch?.[1];
+  if (rawHost) {
+    const hostParts = rawHost.split('.');
+    if (hostParts.length === 4 && hostParts.every((p) => /^\d+$/.test(p))) {
+      if (hostParts.some((p) => p.length > 1 && p.startsWith('0'))) {
+        throw new AppError(400, `${label} has invalid non-canonical IPv4 representation`);
+      }
+      if (hostParts.some((p) => Number(p) > 255)) {
+        throw new AppError(400, `${label} has invalid IPv4 address`);
+      }
+    }
+    if (rawHost.startsWith('0x') || rawHost.includes('.0x')) {
+      throw new AppError(400, `${label} has invalid non-canonical IPv4 representation`);
+    }
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new AppError(400, `${label} must be a valid URL`);
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new AppError(400, `${label} must use http or https protocol`);
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname) {
+    throw new AppError(400, `${label} must include a valid host`);
+  }
+
+  // Guard against non-canonical IPv4 representations (octal, hex, dword) and SSRF targets (CVE-2026-106069)
+  const isDev = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
+  const allowLocal = options.allowLocalhost ?? isDev;
+
+  const isLocalhost =
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    hostname.endsWith('.localhost');
+
+  const isCloudMetadata = hostname === '169.254.169.254' || hostname === 'metadata.google.internal';
+
+  if (isCloudMetadata) {
+    throw new AppError(400, `${label} target is not permitted`);
+  }
+
+  if (isLocalhost && !allowLocal) {
+    throw new AppError(400, `${label} cannot point to a loopback address in production`);
+  }
+
+  // Check for non-canonical IPv4 notation (e.g. leading zeros 0177.0.0.1 or 0x7f.0.0.1)
+  const parts = hostname.split('.');
+  if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p))) {
+    // If any part has a leading zero but is longer than 1 char (e.g. "01" or "00"), it's ambiguous/octal
+    if (parts.some((p) => p.length > 1 && p.startsWith('0'))) {
+      throw new AppError(400, `${label} has invalid non-canonical IPv4 representation`);
+    }
+    // Check range 0-255
+    if (parts.some((p) => Number(p) > 255)) {
+      throw new AppError(400, `${label} has invalid IPv4 address`);
+    }
+  }
+
+  return parsed.toString();
+}
+
+export function requireSafeHttpUrl(value: unknown, label = 'URL', options?: SafeUrlOptions): string {
+  if (typeof value !== 'string') {
+    throw new AppError(400, `${label} must be a string`);
+  }
+  return validateSafeUrl(value, label, options);
+}
+
+export function optionalUrl(value: unknown, label = 'URL', options?: SafeUrlOptions): string | undefined {
   if (value === undefined || value === null || value === '') {
     return undefined;
   }
@@ -215,10 +330,5 @@ export function optionalUrl(value: unknown, label = 'URL'): string | undefined {
     throw new AppError(400, `${label} must be a string`);
   }
 
-  const trimmed = value.trim();
-  if (!URL_REGEX.test(trimmed)) {
-    throw new AppError(400, `${label} must be a valid URL`);
-  }
-
-  return trimmed;
+  return validateSafeUrl(value, label, options);
 }
