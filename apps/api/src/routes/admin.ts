@@ -6,9 +6,11 @@ import { AppError } from '../middleware/errorHandler.js';
 import { getPagination, getPaginationArgs, paginatedResponse } from '../utils/pagination.js';
 import {
   optionalDate,
+  optionalEmail,
   optionalEnum,
   optionalNonEmptyString,
   requireAtLeastOneField,
+  requireEmail,
   requireNumber,
   requireObjectBody,
   requireString,
@@ -276,7 +278,7 @@ router.post('/companies', async (req: AuthRequest, res, next) => {
     const body = requireObjectBody(req.body);
     const name = requireString(body, 'name', 'Company name');
     const slug = requireString(body, 'slug', 'Slug');
-    const adminEmail = requireString(body, 'adminEmail', 'Admin email');
+    const adminEmail = requireEmail(body, 'adminEmail', 'Admin email');
     const adminName = requireString(body, 'adminName', 'Admin name');
     const adminPassword = requireString(body, 'adminPassword', 'Admin password');
 
@@ -434,7 +436,7 @@ router.get('/users', async (req: AuthRequest, res, next) => {
 router.post('/users', async (req: AuthRequest, res, next) => {
   try {
     const body = requireObjectBody(req.body);
-    const email = requireString(body, 'email', 'Email').toLowerCase();
+    const email = requireEmail(body, 'email', 'Email');
     const name = requireString(body, 'name', 'Name');
     const companyId = requireString(body, 'companyId', 'Company');
     const role = optionalEnum(COMPANY_USER_ROLES, 'Role')(body.role) ?? 'employee';
@@ -514,7 +516,7 @@ router.put('/users/:id', async (req: AuthRequest, res, next) => {
       throw new AppError(400, 'Use the superadmin invite flow for superadmin accounts');
     }
 
-    const nextEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : undefined;
+    const nextEmail = optionalEmail(body.email);
     if (nextEmail && nextEmail !== existing.email) {
       const taken = await prisma.user.findUnique({ where: { email: nextEmail } });
       if (taken) throw new AppError(409, 'Email already in use');
@@ -885,7 +887,7 @@ router.post('/billing/:companyId/mark-paid', async (req: AuthRequest, res, next)
 router.post('/users/invite-superadmin', async (req: AuthRequest, res, next) => {
   try {
     const body = requireObjectBody(req.body);
-    const email = requireString(body, 'email', 'Email');
+    const email = requireEmail(body, 'email', 'Email');
     const name = requireString(body, 'name', 'Name');
 
     const existing = await prisma.user.findUnique({ where: { email } });

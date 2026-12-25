@@ -28,6 +28,9 @@ import { errorHandler } from './middleware/errorHandler.js';
 
 export function createApp() {
   const app = express();
+  // Nginx runs on the same host. Trust X-Forwarded-For only from loopback so rate limits
+  // key on the real client IP, and direct connections cannot spoof it.
+  app.set('trust proxy', 'loopback');
   const allowedOrigins = process.env.ALLOWED_ORIGINS
     ? process.env.ALLOWED_ORIGINS.split(',').map((origin) => origin.trim())
     : ['http://localhost:5173', 'http://localhost:3000'];

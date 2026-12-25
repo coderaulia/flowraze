@@ -222,6 +222,70 @@ test('POST /api/auth/register rejects weak password', async () => {
   resetMocks();
 });
 
+test('POST /api/auth/register rejects malformed email', async () => {
+  resetMocks();
+
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'not-an-email', password: 'securepass123', name: 'X', consent: true }),
+    });
+
+    assert.equal(response.status, 400);
+    const body = await response.json() as { error: string };
+    assert.match(body.error, /valid email/i);
+  });
+});
+
+test('POST /api/auth/login falls back to lowercase email', async () => {
+  resetMocks();
+  const lookups: Array<string | undefined> = [];
+  mockPrisma('user', 'findUnique', (args) => {
+    lookups.push((args as { where?: { email?: string } }).where?.email);
+    return null;
+  });
+
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'Jane@Flowraze.com', password: 'wrong' }),
+    });
+
+    assert.equal(response.status, 401);
+    assert.deepEqual(lookups, ['Jane@Flowraze.com', 'jane@flowraze.com']);
+  });
+
+  resetMocks();
+});
+
+test('auth rate limits are tracked per forwarded client IP', async () => {
+  resetMocks();
+
+  await withServer(async (baseUrl) => {
+    for (const [path, max] of [['login', 5], ['register', 10]] as const) {
+      const attempt = async (forwardedFor: string) => {
+        const response = await fetch(`${baseUrl}/api/auth/${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': forwardedFor },
+          body: '{}',
+        });
+        await response.text();
+        return response.status;
+      };
+
+      for (let i = 0; i < max; i += 1) {
+        assert.equal(await attempt('203.0.113.1'), 400);
+      }
+      assert.equal(await attempt('203.0.113.1'), 429);
+      // A client-supplied prefix must not reset the limit.
+      assert.equal(await attempt('198.51.100.9, 203.0.113.1'), 429);
+      assert.equal(await attempt('203.0.113.2'), 400);
+    }
+  });
+});
+
 // ─── GET /me Tests ────────────────────────────────────────────────────────────
 
 test('GET /api/auth/me returns current user with valid token', async () => {

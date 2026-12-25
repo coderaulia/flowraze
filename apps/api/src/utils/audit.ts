@@ -23,11 +23,8 @@ export interface AuditEntry {
 }
 
 function getClientIp(req: Request): string | undefined {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string') {
-    return forwarded.split(',')[0]?.trim();
-  }
-  return req.socket?.remoteAddress ?? undefined;
+  // Resolved by Express via the 'trust proxy' setting; the raw header is client-controlled.
+  return req.ip;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   optionalNonEmptyString,
   optionalString,
   requireAtLeastOneField,
+  requireEmail,
   requireObjectBody,
   requireString,
   setIfPresent,
@@ -267,7 +268,7 @@ router.post('/', async (req: AuthRequest, res, next) => {
   try {
     const body = requireObjectBody(req.body);
     const fullName = requireString(body, 'fullName', 'Full name');
-    const email = requireString(body, 'email', 'Email').toLowerCase();
+    const email = requireEmail(body, 'email', 'Email');
     const source = requireString(body, 'source', 'Source');
     const campaignId = optionalString(body.campaignId);
 
@@ -328,7 +329,7 @@ router.put('/:id', async (req: AuthRequest, res, next) => {
     const data: Record<string, unknown> = {};
 
     setIfPresent(data, body, 'fullName', optionalNonEmptyString);
-    setIfPresent(data, body, 'email', (value) => optionalNonEmptyString(value).toLowerCase());
+    setIfPresent(data, body, 'email', () => requireEmail(body, 'email', 'Email'));
     setIfPresent(data, body, 'phone', optionalString);
     setIfPresent(data, body, 'companyName', optionalString);
     setIfPresent(data, body, 'source', optionalNonEmptyString);

@@ -147,10 +147,14 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection 'upgrade';
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cache_bypass $http_upgrade;
     }
 }
 ```
+
+The API trusts `X-Forwarded-For` only from loopback, so Nginx must run on the same host as the API. Without this header, all users share one login rate limit. If the proxy runs elsewhere, change `trust proxy` in `apps/api/src/app.ts`.
 
 Enable and restart:
 

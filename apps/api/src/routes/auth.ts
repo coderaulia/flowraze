@@ -5,7 +5,7 @@ import rateLimit from 'express-rate-limit';
 import prisma from '../prisma/index.js';
 import { authenticate, AuthRequest } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { requireObjectBody, requireString } from '../utils/request.js';
+import { requireEmail, requireObjectBody, requireString } from '../utils/request.js';
 import { createOpaqueToken, hashSecret } from '../utils/security.js';
 import { sendVerificationEmail, sendPasswordResetEmail } from '../utils/email.js';
 import { getCompanyEntitlements } from '../utils/entitlements.js';
@@ -20,6 +20,26 @@ const authRateLimit = rateLimit({
   legacyHeaders: false,
   message: { success: false, error: 'Too many attempts. Try again in 15 minutes.' },
 });
+
+// Separate from authRateLimit so sign-ups and failed logins do not use up each other's quota.
+const registerRateLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: 'Too many registration attempts. Try again in an hour.' },
+});
+
+// New accounts store lowercase emails; older ones may be mixed-case, so try the exact value first.
+async function findUserByEmail(email: string) {
+  const user = await prisma.user.findUnique({ where: { email } });
+  const normalized = email.toLowerCase();
+  if (user || normalized === email) {
+    return user;
+  }
+
+  return prisma.user.findUnique({ where: { email: normalized } });
+}
 
 function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
@@ -67,7 +87,7 @@ router.post('/login', authRateLimit, async (req, res, next) => {
     const email = requireString(body, 'email', 'Email');
     const password = requireString(body, 'password', 'Password');
 
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await findUserByEmail(email);
 
     if (!user) {
       throw new AppError(401, 'Invalid credentials');
@@ -102,10 +122,10 @@ router.post('/login', authRateLimit, async (req, res, next) => {
   }
 });
 
-router.post('/register', async (req, res, next) => {
+router.post('/register', registerRateLimit, async (req, res, next) => {
   try {
     const body = requireObjectBody(req.body);
-    const email = requireString(body, 'email', 'Email');
+    const email = requireEmail(body, 'email', 'Email');
     const password = requireStrongPassword(body);
     const name = requireString(body, 'name', 'Name');
 
@@ -231,7 +251,7 @@ router.post('/password-reset/request', authRateLimit, async (req, res, next) => 
   try {
     const body = requireObjectBody(req.body);
     const email = requireString(body, 'email', 'Email');
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await findUserByEmail(email);
 
     if (!user) {
       res.json({ success: true, data: { sent: true } });

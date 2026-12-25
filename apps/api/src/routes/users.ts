@@ -9,6 +9,7 @@ import {
   optionalEnum,
   optionalNonEmptyString,
   requireAtLeastOneField,
+  requireEmail,
   requireObjectBody,
   requireString,
   setIfPresent,
@@ -219,7 +220,7 @@ router.get('/:id', requireRole('superadmin', 'admin'), async (req: AuthRequest, 
 router.post('/', requireRole('superadmin', 'admin'), async (req: AuthRequest, res, next) => {
   try {
     const body = requireObjectBody(req.body);
-    const email = requireString(body, 'email', 'Email');
+    const email = requireEmail(body, 'email', 'Email');
     const password = requireString(body, 'password', 'Password');
     const name = requireString(body, 'name', 'Name');
 
@@ -273,7 +274,7 @@ router.put('/:id', requireRole('superadmin', 'admin'), async (req: AuthRequest, 
     const body = requireObjectBody(req.body);
     const updateData: Record<string, unknown> = {};
 
-    setIfPresent(updateData, body, 'email', optionalNonEmptyString);
+    setIfPresent(updateData, body, 'email', () => requireEmail(body, 'email', 'Email'));
     setIfPresent(updateData, body, 'name', optionalNonEmptyString);
 
     const roleValidator = isSuperadmin(req)
@@ -335,7 +336,7 @@ const INVITE_TTL_DAYS = 7;
 router.post('/invite', requireRole('superadmin', 'admin'), async (req: AuthRequest, res, next) => {
   try {
     const body = requireObjectBody(req.body);
-    const email = requireString(body, 'email', 'Email');
+    const email = requireEmail(body, 'email', 'Email');
     const name = requireString(body, 'name', 'Name');
 
     const roleValidator = isSuperadmin(req)
