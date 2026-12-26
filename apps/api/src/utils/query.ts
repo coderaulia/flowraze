@@ -36,6 +36,15 @@ export function getQueryDate(value: QueryValue, label: string): Date | undefined
   return date;
 }
 
+/** Upper bound: a bare date covers the whole UTC day. */
+export function getQueryEndDate(value: QueryValue, label: string): Date | undefined {
+  const date = getQueryDate(value, label);
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(getQueryString(value) ?? '')) {
+    date.setUTCHours(23, 59, 59, 999);
+  }
+  return date;
+}
+
 export function getQueryBoolean(value: QueryValue, label: string): boolean | undefined {
   const rawValue = getQueryString(value);
   if (!rawValue) return undefined;

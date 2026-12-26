@@ -93,6 +93,8 @@ All routes below require `superadmin`.
 | PUT | `/api/leads/:id` | Company member | Update lead |
 | DELETE | `/api/leads/:id` | Company member | Delete lead |
 
+Both list and export accept `attention=no_follow_up` for new or contacted leads at least seven days old with no activity in the last seven days.
+
 Filter params: `search`, `status`, `source`, `ownerId`, `campaignId`, `createdFrom`, `createdTo`, `page`, `limit`.
 
 ## Deals
@@ -105,7 +107,11 @@ Filter params: `search`, `status`, `source`, `ownerId`, `campaignId`, `createdFr
 | PUT | `/api/deals/:id` | Company member | Update deal or move stage |
 | DELETE | `/api/deals/:id` | Company member | Delete deal |
 
-Filter params: `search`, `pipelineStageId`, `status`, `ownerId`, `leadId`, `minValue`, `maxValue`, `createdFrom`, `createdTo`, `expectedCloseFrom`, `expectedCloseTo`, `page`, `limit`.
+List and export share `pipeline` (`pipelineId`), `stage` (`pipelineStageId`), `owner` (`ownerId`), `leadId`, `status=active|closed`, `search`, `minValue`, `maxValue`, `createdFrom`, `createdTo`, `closedFrom`, `closedTo`, `expectedCloseFrom`, `expectedCloseTo`, `outcome=open|won|lost`, `attention=overdue|stalled` and `reachedStage`. Date-only upper bounds include the full UTC day. Lists also accept `page` and `limit`. The board handles `deal` locally.
+
+List, create and update return lead contact details, owner, stage, nullable `notes` (trimmed, maximum 5,000 characters), `stageEnteredAt`, `daysInStage`, `isOverdue` and `isStalled`. Only open deals qualify for attention. Overdue means due before today UTC. Stalled means at least 14 days without a stage change or activity on the lead.
+
+Detail includes the full lead and chronological `stageHistory` with stage names, colors, entry and exit times and an estimate flag. Moving back to the previous stage within two minutes restores the prior stay. Send the stage the client last saw as `expectedStageId` with `pipelineStageId`: a move from an outdated stage returns 409. Simultaneous moves may also return 409. Refresh before retrying.
 
 ## Pipelines
 
@@ -145,8 +151,14 @@ Filter params: `leadId`, `type`, `createdBy`, `search`, `createdFrom`, `createdT
 | Method | Endpoint | Auth | Description |
 | --- | --- | --- | --- |
 | GET | `/api/dashboard` | Company member | Aggregated sales metrics |
+| GET | `/api/dashboard/attention` | Company member | All-time scoped counts and up to five oldest examples per category, plus deal value totals |
+| GET | `/api/analytics/funnel` | Analytics entitlement | Scoped deals created in range for the selected or default pipeline, with `rangeStart` for record links |
 | GET | `/api/dashboard/targets` | Company member | Target achievement and breakdowns |
 | GET | `/api/team/performance` | User | Per-member performance stats |
+
+Dashboard includes `rangeStart`, `previous` (the immediately preceding equal-length window, null for all time) and `pipelineNow` (default pipeline counts and values across all dates). Attention groups are `overdueDeals`, `stalledDeals` and `leadsWithoutFollowUp`.
+
+Funnel accepts `pipeline` and `range`. Each non-lost stage reports reached and current counts and values, conversion from the previous stage, losses at the furthest stage and mean days for completed, recorded stays. `reachedStage` uses the same current stage order and surviving history IDs. Wins reach every stage. Losses with no other history reach the first stage. Overall conversion is wins divided by cohort size, or zero for an empty cohort.
 
 Range params: `range=7d|30d|90d|12m|all`. Paginated team performance accepts `page` and `limit`.
 

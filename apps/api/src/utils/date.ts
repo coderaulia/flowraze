@@ -42,3 +42,10 @@ export function getStartDate(range: DateRange): Date | undefined {
 
   return undefined;
 }
+
+// getStartDate includes today, so the exclusive end is tomorrow's midnight.
+export function previousWindow(start: Date, now = new Date()) {
+  const end = new Date(now);
+  end.setHours(24, 0, 0, 0);
+  return { gte: new Date(+start - (+end - +start)), lt: start };
+}

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import type { Prisma } from '@prisma/client';
+import type { PipelineStage } from '@prisma/client';
 import prisma from '../prisma/index.js';
 import { authenticate, AuthRequest, companyDataScope } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -13,7 +13,7 @@ import {
   requireString,
   setIfPresent,
 } from '../utils/request.js';
-import { getQueryDate, getQueryNumber, getQueryString } from '../utils/query.js';
+import { boardDeals, boardInclude, dealFilters } from '../utils/board.js';
 import { dispatchWebhookEvent, toWebhookPayload } from '../utils/webhooks.js';
 import { dispatchAutomationEvent, toAutomationPayload } from '../utils/automation.js';
 import { assertLeadVisible, dealScope } from '../utils/data-scope.js';
@@ -22,76 +22,35 @@ import { runInBackground } from '../runtime.js';
 const router = Router();
 const DEAL_STATUSES = ['active', 'closed'] as const;
 
+function notes(value: unknown) {
+  if (value == null) return null;
+  if (typeof value !== 'string' || value.trim().length > 5000) throw new AppError(400, 'Notes must be at most 5000 characters');
+  return value.trim() || null;
+}
+
+function snapshot(stage: PipelineStage, companyId: string, changedById: string, enteredAt: Date) {
+  return { companyId, changedById, enteredAt, stageId: stage.id, pipelineId: stage.pipelineId,
+    stageName: stage.name, color: stage.color, order: stage.order, isWon: stage.isWon, isLost: stage.isLost };
+}
+
 router.use(authenticate, companyDataScope);
 
 router.get('/', async (req: AuthRequest, res, next) => {
   try {
-    const pipelineId = getQueryString(req.query.pipelineId);
-    const pipelineStageId = getQueryString(req.query.pipelineStageId);
-    const status = getQueryString(req.query.status);
-    const search = getQueryString(req.query.search);
-    const ownerId = getQueryString(req.query.ownerId);
-    const leadId = getQueryString(req.query.leadId);
-    const minValue = getQueryNumber(req.query.minValue, 'minValue');
-    const maxValue = getQueryNumber(req.query.maxValue, 'maxValue');
-    const createdFrom = getQueryDate(req.query.createdFrom, 'createdFrom');
-    const createdTo = getQueryDate(req.query.createdTo, 'createdTo');
-    const expectedCloseFrom = getQueryDate(req.query.expectedCloseFrom, 'expectedCloseFrom');
-    const expectedCloseTo = getQueryDate(req.query.expectedCloseTo, 'expectedCloseTo');
-    const where: Prisma.DealWhereInput = {};
-
-    if (pipelineId) where.pipelineId = pipelineId;
-    if (pipelineStageId) where.pipelineStageId = pipelineStageId;
-    if (status) where.status = status as Prisma.EnumDealStatusFilter['equals'];
-    if (ownerId) where.ownerId = ownerId;
-    if (leadId) where.leadId = leadId;
-
-    if (minValue !== undefined || maxValue !== undefined) {
-      where.value = {
-        ...(minValue !== undefined ? { gte: minValue } : {}),
-        ...(maxValue !== undefined ? { lte: maxValue } : {}),
-      };
-    }
-
-    if (createdFrom || createdTo) {
-      where.createdAt = {
-        ...(createdFrom ? { gte: createdFrom } : {}),
-        ...(createdTo ? { lte: createdTo } : {}),
-      };
-    }
-
-    if (expectedCloseFrom || expectedCloseTo) {
-      where.expectedCloseDate = {
-        ...(expectedCloseFrom ? { gte: expectedCloseFrom } : {}),
-        ...(expectedCloseTo ? { lte: expectedCloseTo } : {}),
-      };
-    }
-
-    if (search) {
-      where.OR = [
-        { title: { contains: search, mode: 'insensitive' } },
-        { lead: { fullName: { contains: search, mode: 'insensitive' } } },
-        { lead: { companyName: { contains: search, mode: 'insensitive' } } },
-      ];
-    }
-
+    const now = Date.now();
     const pagination = getPagination(req.query);
-    const scopedWhere = await dealScope(req, where);
+    const scopedWhere = await dealFilters(req, now);
     const [deals, total] = await prisma.$transaction([
       prisma.deal.findMany({
         where: scopedWhere,
-        include: {
-          lead: { select: { id: true, fullName: true, companyName: true } },
-          owner: { select: { id: true, name: true } },
-          pipelineStage: { select: { id: true, name: true, color: true, isWon: true, isLost: true, order: true } },
-        },
+        include: boardInclude,
         orderBy: { createdAt: 'desc' },
         ...getPaginationArgs(pagination),
       }),
       prisma.deal.count({ where: scopedWhere }),
     ]);
 
-    res.json(paginatedResponse(deals, pagination, total));
+    res.json(paginatedResponse(await boardDeals(deals, now), pagination, total));
   } catch (error) {
     next(error);
   }
@@ -102,9 +61,13 @@ router.get('/:id', async (req: AuthRequest, res, next) => {
     const deal = await prisma.deal.findFirst({
       where: await dealScope(req, { id: req.params.id }),
       include: {
+        ...boardInclude,
         lead: true,
-        owner: { select: { id: true, name: true } },
-        pipelineStage: { select: { id: true, name: true, color: true, isWon: true, isLost: true, order: true } },
+        stageHistory: {
+          where: { companyId: req.companyId! },
+          orderBy: { enteredAt: 'asc' },
+          select: { id: true, stageId: true, stageName: true, color: true, enteredAt: true, leftAt: true, estimated: true },
+        },
       },
     });
 
@@ -112,7 +75,7 @@ router.get('/:id', async (req: AuthRequest, res, next) => {
       throw new AppError(404, 'Deal not found');
     }
 
-    res.json({ success: true, data: deal });
+    res.json({ success: true, data: (await boardDeals([deal]))[0] });
   } catch (error) {
     next(error);
   }
@@ -127,32 +90,14 @@ router.post('/', async (req: AuthRequest, res, next) => {
     const expectedCloseDate = optionalDate(body.expectedCloseDate) ?? undefined;
     await assertLeadVisible(req, leadId);
 
-    // Resolve pipeline stage (read-only, safe outside transaction)
-    let pipelineStageId: string;
-    let pipelineId: string;
-
-    if (body.pipelineStageId) {
-      const stageId = String(body.pipelineStageId);
-      const stage = await prisma.pipelineStage.findFirst({
-        where: { id: stageId, pipeline: { companyId: req.companyId! } },
-        include: { pipeline: { select: { id: true } } },
-      });
-      if (!stage) throw new AppError(400, 'Invalid pipeline stage');
-      pipelineStageId = stage.id;
-      pipelineId = stage.pipeline.id;
-    } else {
-      const pipeline = await prisma.pipeline.findFirst({
-        where: { companyId: req.companyId!, isDefault: true },
-        include: { stages: { orderBy: { order: 'asc' }, take: 1 } },
-      });
-      if (!pipeline || pipeline.stages.length === 0) {
-        throw new AppError(500, 'No pipeline configured for this company');
-      }
-      pipelineId = pipeline.id;
-      pipelineStageId = pipeline.stages[0]!.id;
-    }
-
-    const stageRecord = await prisma.pipelineStage.findUniqueOrThrow({ where: { id: pipelineStageId } });
+    const stageRecord = await prisma.pipelineStage.findFirst({
+      where: body.pipelineStageId
+        ? { id: String(body.pipelineStageId), pipeline: { companyId: req.companyId! } }
+        : { pipeline: { companyId: req.companyId!, isDefault: true } },
+      orderBy: { order: 'asc' },
+    });
+    if (!stageRecord) throw new AppError(400, 'Invalid pipeline stage');
+    const { id: pipelineStageId, pipelineId } = stageRecord;
 
     // Wrap the entire create flow in a transaction to prevent orphaned records
     const deal = await prisma.$transaction(async (tx) => {
@@ -170,22 +115,27 @@ router.post('/', async (req: AuthRequest, res, next) => {
         throw new AppError(409, 'Deal already exists for this lead and owner', 'DUPLICATE_DEAL');
       }
 
+      const now = new Date();
       const newDeal = await tx.deal.create({
         data: {
           companyId: req.companyId!,
           leadId,
           title,
+          notes: notes(body.notes),
+          createdAt: now,
+          stageEnteredAt: now,
+          stageHistory: { create: snapshot(stageRecord, req.companyId!, req.userId!, now) },
           value,
           pipelineId,
           pipelineStageId,
           isWon: stageRecord.isWon,
           isLost: stageRecord.isLost,
           expectedCloseDate,
-          closedAt: stageRecord.isWon || stageRecord.isLost ? new Date() : undefined,
+          closedAt: stageRecord.isWon || stageRecord.isLost ? now : undefined,
           ownerId: req.userId!,
         },
         include: {
-          lead: { select: { id: true, fullName: true, companyName: true, serviceType: true, source: true } },
+          lead: { select: { id: true, fullName: true, companyName: true, phone: true, serviceType: true, source: true } },
           owner: { select: { id: true, name: true } },
           pipelineStage: { select: { id: true, name: true, color: true, isWon: true, isLost: true, order: true } },
         },
@@ -204,7 +154,7 @@ router.post('/', async (req: AuthRequest, res, next) => {
       });
 
       await tx.lead.update({
-        where: { id: newDeal.leadId },
+        where: { id: newDeal.leadId, companyId: req.companyId! },
         data: { campaignId: campaign.id },
       });
 
@@ -219,7 +169,7 @@ router.post('/', async (req: AuthRequest, res, next) => {
       runInBackground('Deal won automation dispatch', dispatchAutomationEvent(req.companyId!, 'deal_won', toAutomationPayload({ deal })));
     }
 
-    res.status(201).json({ success: true, data: deal });
+    res.status(201).json({ success: true, data: (await boardDeals([deal]))[0] });
   } catch (error) {
     next(error);
   }
@@ -233,58 +183,67 @@ router.put('/:id', async (req: AuthRequest, res, next) => {
     setIfPresent(data, body, 'title', optionalNonEmptyString);
     setIfPresent(data, body, 'value', (value) => requireNumber({ value }, 'value', 'Value'));
     setIfPresent(data, body, 'expectedCloseDate', optionalDate);
-    setIfPresent(data, body, 'status', (v) => (DEAL_STATUSES.includes(v as typeof DEAL_STATUSES[number]) ? v : undefined));
-    requireAtLeastOneField({ ...data, pipelineStageId: body.pipelineStageId });
-
-    // Validate stage outside transaction (read-only)
-    let newStage: { id: string; isWon: boolean; isLost: boolean; pipeline: { id: string } } | null = null;
-    if (body.pipelineStageId !== undefined) {
-      const stageId = String(body.pipelineStageId);
-      newStage = await prisma.pipelineStage.findFirst({
-        where: { id: stageId, pipeline: { companyId: req.companyId! } },
-        include: { pipeline: { select: { id: true } } },
-      });
-      if (!newStage) throw new AppError(400, 'Invalid pipeline stage');
+    setIfPresent(data, body, 'notes', notes);
+    if (body.status !== undefined) {
+      if (!DEAL_STATUSES.includes(body.status as typeof DEAL_STATUSES[number])) throw new AppError(400, 'Invalid status');
+      data.status = body.status;
     }
+    requireAtLeastOneField(body.pipelineStageId === undefined ? data : { pipelineStageId: body.pipelineStageId });
 
-    // Use a serializable transaction to prevent concurrent stage changes
-    const { deal, previousState } = await prisma.$transaction(async (tx) => {
-      const existingDeal = await tx.deal.findFirst({
-        where: { id: req.params.id, companyId: req.companyId! },
-        select: { id: true, isWon: true, isLost: true, ownerId: true, pipelineStageId: true },
-      });
+    const scope = await dealScope(req, { id: req.params.id });
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.deal.findFirst({ where: scope, include: boardInclude });
+      if (!existing) throw new AppError(404, 'Deal not found');
+      const moving = body.pipelineStageId !== undefined && body.pipelineStageId !== existing.pipelineStageId;
+      // Lets a board that is out of date find out instead of overwriting a newer move.
+      if (moving && body.expectedStageId !== undefined && body.expectedStageId !== existing.pipelineStageId) {
+        throw new AppError(409, 'Deal changed, refresh and retry');
+      }
+      if (!moving && !Object.keys(data).length) return { deal: existing, previousState: null };
 
-      if (!existingDeal) {
-        throw new AppError(404, 'Deal not found');
+      const stage = moving ? await tx.pipelineStage.findFirst({
+        where: { id: String(body.pipelineStageId), pipeline: { companyId: req.companyId! } },
+      }) : null;
+      if (moving && !stage) throw new AppError(400, 'Invalid pipeline stage');
+      const companyId = req.companyId!;
+      const dealId = existing.id;
+      const now = new Date();
+      const history = stage ? await tx.dealStageHistory.findMany({
+        where: { companyId, dealId }, orderBy: [{ enteredAt: 'desc' }, { leftAt: { sort: 'desc', nulls: 'first' } }], take: 2,
+      }) : [];
+      const [current, previous] = history;
+      const undo = stage && current && !current.leftAt && !current.estimated && previous?.stageId === stage.id
+        && +now - +current.enteredAt <= 120000 ? previous : null;
+      if (stage) {
+        Object.assign(data, { pipelineStageId: stage.id, pipelineId: stage.pipelineId,
+          isWon: stage.isWon, isLost: stage.isLost, stageEnteredAt: undo?.enteredAt ?? now });
+        if (!stage.isWon && !stage.isLost) data.closedAt = null;
+        else if (existing.isWon !== stage.isWon || existing.isLost !== stage.isLost) data.closedAt = now;
       }
 
-      // Apply stage change data
-      if (newStage) {
-        data.pipelineStageId = newStage.id;
-        data.pipelineId = newStage.pipeline.id;
-        data.isWon = newStage.isWon;
-        data.isLost = newStage.isLost;
-
-        const nowClosed = newStage.isWon || newStage.isLost;
-        if (nowClosed && !existingDeal.isWon) {
-          data.closedAt = new Date();
-        } else if (!nowClosed && existingDeal.isWon) {
-          data.closedAt = null;
+      // Claim the observed stage before touching history. Postgres rechecks this after lock waits.
+      const write = await tx.deal.updateMany({
+        where: { ...scope, pipelineStageId: existing.pipelineStageId, stageEnteredAt: existing.stageEnteredAt },
+        data,
+      });
+      if (!write.count) throw new AppError(409, 'Deal changed, refresh and retry');
+      if (stage) {
+        if (undo && current) {
+          await tx.dealStageHistory.delete({ where: { companyId, id: current.id } });
+          await tx.dealStageHistory.update({ where: { companyId, id: undo.id }, data: { leftAt: null } });
+        } else {
+          await tx.dealStageHistory.updateMany({ where: { companyId, dealId, leftAt: null }, data: { leftAt: now } });
+          await tx.dealStageHistory.create({ data: { dealId, ...snapshot(stage, companyId, req.userId!, now) } });
         }
       }
-
-      const updatedDeal = await tx.deal.update({
-        where: { id: existingDeal.id },
-        data: data as Prisma.DealUncheckedUpdateInput,
-        include: {
-          lead: { select: { id: true, fullName: true, companyName: true } },
-          owner: { select: { id: true, name: true } },
-          pipelineStage: { select: { id: true, name: true, color: true, isWon: true, isLost: true, order: true } },
-        },
-      });
-
-      return { deal: updatedDeal, previousState: existingDeal };
+      const deal = await tx.deal.findFirstOrThrow({ where: scope, include: boardInclude });
+      return { deal, previousState: existing };
     });
+    const { deal, previousState } = result;
+    if (!previousState) {
+      res.json({ success: true, data: (await boardDeals([deal]))[0] });
+      return;
+    }
 
     // Fire-and-forget events outside the transaction
     runInBackground('Deal updated webhook dispatch', dispatchWebhookEvent('deal_updated', toWebhookPayload({ deal }), req.companyId!));
@@ -310,7 +269,7 @@ router.put('/:id', async (req: AuthRequest, res, next) => {
       })));
     }
 
-    res.json({ success: true, data: deal });
+    res.json({ success: true, data: (await boardDeals([deal]))[0] });
   } catch (error) {
     next(error);
   }
@@ -327,7 +286,7 @@ router.delete('/:id', async (req: AuthRequest, res, next) => {
       throw new AppError(404, 'Deal not found');
     }
 
-    await prisma.deal.delete({ where: { id: existingDeal.id } });
+    await prisma.deal.delete({ where: { id: existingDeal.id, companyId: req.companyId! } });
     runInBackground('Deal deleted webhook dispatch', dispatchWebhookEvent('deal_deleted', toWebhookPayload({ id: existingDeal.id }), req.companyId!));
     res.json({ success: true, data: null });
   } catch (error) {

@@ -1,3 +1,4 @@
+import { filterLeads, dealFilters } from '../utils/board.js';
 import { Router } from 'express';
 import type { NextFunction, Response } from 'express';
 import type { Prisma } from '@prisma/client';
@@ -5,9 +6,9 @@ import prisma from '../prisma/index.js';
 import { authenticate, AuthRequest, companyDataScope } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { exportFilename, toCsv, toPdf } from '../utils/export.js';
-import { getQueryDate, getQueryNumber, getQueryString } from '../utils/query.js';
+import { getQueryDate, getQueryEndDate, getQueryNumber, getQueryString } from '../utils/query.js';
 import { parseDateRange, getStartDate } from '../utils/date.js';
-import { activityScope, campaignScope, dealScope, leadScope, requireCompanyId, userScope } from '../utils/data-scope.js';
+import { activityScope, campaignScope, leadScope, requireCompanyId, userScope } from '../utils/data-scope.js';
 import { assertFeature } from '../utils/entitlements.js';
 
 const router = Router();
@@ -70,10 +71,10 @@ async function getLeadRows(req: AuthRequest) {
       { notes: { contains: search, mode: 'insensitive' } },
     ];
   }
-  applyDateRange(where, getQueryDate(req.query.createdFrom, 'createdFrom'), getQueryDate(req.query.createdTo, 'createdTo'));
+  applyDateRange(where, getQueryDate(req.query.createdFrom, 'createdFrom'), getQueryEndDate(req.query.createdTo, 'createdTo'));
 
   const leads = await prisma.lead.findMany({
-    where: await leadScope(req, where),
+    where: await leadScope(req, filterLeads(req, where)),
     include: {
       owner: { select: { name: true, email: true } },
       campaign: { select: { name: true } },
@@ -100,36 +101,8 @@ async function getLeadRows(req: AuthRequest) {
 }
 
 async function getDealRows(req: AuthRequest) {
-  const where: Prisma.DealWhereInput = {};
-  const search = getQueryString(req.query.search);
-  const stage = getQueryString(req.query.stage);
-  const status = getQueryString(req.query.status);
-  const ownerId = getQueryString(req.query.ownerId);
-  const leadId = getQueryString(req.query.leadId);
-  const minValue = getQueryNumber(req.query.minValue, 'minValue');
-  const maxValue = getQueryNumber(req.query.maxValue, 'maxValue');
-
-  if (stage) where.pipelineStageId = stage;
-  if (status) where.status = status as Prisma.EnumDealStatusFilter['equals'];
-  if (ownerId) where.ownerId = ownerId;
-  if (leadId) where.leadId = leadId;
-  if (minValue !== undefined || maxValue !== undefined) {
-    where.value = {
-      ...(minValue !== undefined ? { gte: minValue } : {}),
-      ...(maxValue !== undefined ? { lte: maxValue } : {}),
-    };
-  }
-  if (search) {
-    where.OR = [
-      { title: { contains: search, mode: 'insensitive' } },
-      { lead: { fullName: { contains: search, mode: 'insensitive' } } },
-      { lead: { companyName: { contains: search, mode: 'insensitive' } } },
-    ];
-  }
-  applyDateRange(where, getQueryDate(req.query.createdFrom, 'createdFrom'), getQueryDate(req.query.createdTo, 'createdTo'));
-
   const deals = await prisma.deal.findMany({
-    where: await dealScope(req, where),
+    where: await dealFilters(req),
     include: {
       owner: { select: { name: true, email: true } },
       lead: { select: { fullName: true, companyName: true } },
@@ -176,7 +149,7 @@ async function getCampaignRows(req: AuthRequest) {
       { channel: { contains: search, mode: 'insensitive' } },
     ];
   }
-  applyDateRange(where, getQueryDate(req.query.createdFrom, 'createdFrom'), getQueryDate(req.query.createdTo, 'createdTo'));
+  applyDateRange(where, getQueryDate(req.query.createdFrom, 'createdFrom'), getQueryEndDate(req.query.createdTo, 'createdTo'));
 
   const campaigns = await prisma.campaign.findMany({
     where: await campaignScope(req, where),
@@ -209,7 +182,7 @@ async function getActivityRows(req: AuthRequest) {
   if (leadId) where.leadId = leadId;
   if (createdBy) where.createdBy = createdBy;
   if (search) where.content = { contains: search, mode: 'insensitive' };
-  applyDateRange(where, getQueryDate(req.query.createdFrom, 'createdFrom'), getQueryDate(req.query.createdTo, 'createdTo'));
+  applyDateRange(where, getQueryDate(req.query.createdFrom, 'createdFrom'), getQueryEndDate(req.query.createdTo, 'createdTo'));
 
   const activities = await prisma.activity.findMany({
     where: await activityScope(req, where),

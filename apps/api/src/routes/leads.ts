@@ -1,3 +1,4 @@
+import { filterLeads } from '../utils/board.js';
 import { Router } from 'express';
 import { Prisma } from '@prisma/client';
 import prisma from '../prisma/index.js';
@@ -14,7 +15,7 @@ import {
   requireString,
   setIfPresent,
 } from '../utils/request.js';
-import { getQueryDate, getQueryString } from '../utils/query.js';
+import { getQueryDate, getQueryEndDate, getQueryString } from '../utils/query.js';
 import { buildLeadImportCandidates } from '../utils/lead-import.js';
 import { dispatchWebhookEvent, toWebhookPayload } from '../utils/webhooks.js';
 import { dispatchAutomationEvent, toAutomationPayload } from '../utils/automation.js';
@@ -37,7 +38,7 @@ router.get('/', async (req: AuthRequest, res, next) => {
     const ownerId = getQueryString(req.query.ownerId);
     const campaignId = getQueryString(req.query.campaignId);
     const createdFrom = getQueryDate(req.query.createdFrom, 'createdFrom');
-    const createdTo = getQueryDate(req.query.createdTo, 'createdTo');
+    const createdTo = getQueryEndDate(req.query.createdTo, 'createdTo');
     const where: Prisma.LeadWhereInput = {};
 
     if (status) {
@@ -73,7 +74,7 @@ router.get('/', async (req: AuthRequest, res, next) => {
     }
 
     const pagination = getPagination(req.query);
-    const scopedWhere = await leadScope(req, where);
+    const scopedWhere = await leadScope(req, filterLeads(req, where));
     const [leads, total] = await prisma.$transaction([
       prisma.lead.findMany({
         where: scopedWhere,

@@ -5,7 +5,7 @@ import { authenticate, AuthRequest, companyDataScope } from '../middleware/auth.
 import { AppError } from '../middleware/errorHandler.js';
 import { getPagination, getPaginationArgs, paginatedResponse } from '../utils/pagination.js';
 import { requireEnum, requireObjectBody, requireString } from '../utils/request.js';
-import { getQueryDate, getQueryString } from '../utils/query.js';
+import { getQueryDate, getQueryEndDate, getQueryString } from '../utils/query.js';
 import { dispatchWebhookEvent, toWebhookPayload } from '../utils/webhooks.js';
 import { dispatchAutomationEvent, toAutomationPayload } from '../utils/automation.js';
 import { activityScope, assertLeadVisible } from '../utils/data-scope.js';
@@ -24,7 +24,7 @@ router.get('/', async (req: AuthRequest, res, next) => {
     const createdBy = getQueryString(req.query.createdBy);
     const search = getQueryString(req.query.search);
     const createdFrom = getQueryDate(req.query.createdFrom, 'createdFrom');
-    const createdTo = getQueryDate(req.query.createdTo, 'createdTo');
+    const createdTo = getQueryEndDate(req.query.createdTo, 'createdTo');
     const where: Prisma.ActivityWhereInput = {};
 
     if (leadId) {

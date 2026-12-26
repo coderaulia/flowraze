@@ -1,3 +1,6 @@
+import { createFunnel } from '../utils/funnel.js';
+import { getQueryString } from '../utils/query.js';
+import { AppError } from '../middleware/errorHandler.js';
 import { Router } from 'express';
 import prisma from '../prisma/index.js';
 import { authenticate, type AuthRequest, companyDataScope } from '../middleware/auth.js';
@@ -22,61 +25,38 @@ router.get('/funnel', async (req: AuthRequest, res, next) => {
     const range = parseDateRange(req.query.range);
     const startDate = getStartDate(range);
 
-    const dealWhere = await dealScope(
-      req,
-      startDate ? { createdAt: { gte: startDate } } : {}
-    );
-
-    // Fetch company's default pipeline stages
-    const defaultPipeline = req.companyId
-      ? await prisma.pipeline.findFirst({
-          where: { companyId: req.companyId, isDefault: true },
-          include: { stages: { orderBy: { order: 'asc' } } },
-        })
-      : null;
-    const allStages = defaultPipeline?.stages ?? [];
-
-    const stageCounts = await prisma.deal.groupBy({
-      by: ['pipelineStageId'],
-      where: dealWhere,
-      _count: { id: true },
+    const companyId = req.companyId!;
+    const id = getQueryString(req.query.pipeline);
+    const pipeline = await prisma.pipeline.findFirst({
+      where: { companyId, ...(id ? { id } : { isDefault: true }) },
+      include: { stages: { where: { isLost: false }, orderBy: { order: 'asc' } } },
     });
-
-    const countMap: Record<string, number> = {};
-    for (const row of stageCounts) {
-      countMap[row.pipelineStageId] = row._count.id;
+    if (id && !pipeline) throw new AppError(400, 'Invalid pipeline');
+    const funnel = createFunnel(pipeline?.stages ?? []);
+    if (pipeline) {
+      const where = await dealScope(req, {
+        pipelineId: pipeline.id, ...(startDate ? { createdAt: { gte: startDate } } : {}),
+      });
+      let after: string | undefined;
+      const batchSize = 500;
+      for (;;) {
+        const batch = await prisma.deal.findMany({
+          where: { ...where, ...(after ? { id: { gt: after } } : {}) },
+          orderBy: { id: 'asc' }, take: batchSize,
+          select: {
+            id: true, pipelineStageId: true, value: true, isWon: true, isLost: true,
+            stageHistory: { where: { companyId, pipelineId: pipeline.id },
+              select: { stageId: true, isLost: true, enteredAt: true, leftAt: true, estimated: true } },
+          },
+        });
+        batch.forEach(funnel.add);
+        if (batch.length < batchSize) break;
+        after = batch[batch.length - 1]!.id;
+      }
     }
-
-    // Funnel = non-lost stages in order; lost stages reported separately
-    const funnelStages = allStages.filter((s) => !s.isLost);
-    const lostStages = allStages.filter((s) => s.isLost);
-
-    const funnelRows = funnelStages.map((stage, i) => {
-      const count = countMap[stage.id] ?? 0;
-      const prevStage = i === 0 ? undefined : funnelStages[i - 1];
-      const prevCount = prevStage === undefined ? null : (countMap[prevStage.id] ?? 0);
-      const conversionFromPrev =
-        prevCount === null ? null : prevCount > 0 ? count / prevCount : 0;
-      return { stage: stage.name, stageId: stage.id, isWon: stage.isWon, count, conversionFromPrev };
-    });
-
-    const totalDeals = Object.values(countMap).reduce((s, v) => s + v, 0);
-    const wonCount = funnelStages
-      .filter((s) => s.isWon)
-      .reduce((s, stage) => s + (countMap[stage.id] ?? 0), 0);
-    const lostCount = lostStages.reduce((s, stage) => s + (countMap[stage.id] ?? 0), 0);
-    const overallConversion = totalDeals > 0 ? wonCount / totalDeals : 0;
-
-    res.json({
-      success: true,
-      data: {
-        range,
-        funnel: funnelRows,
-        lost: lostCount,
-        totalDeals,
-        overallConversion,
-      },
-    });
+    res.json({ success: true, data: {
+      range, rangeStart: startDate ?? null, pipeline: pipeline && { id: pipeline.id, name: pipeline.name }, ...funnel.result(),
+    } });
   } catch (error) {
     next(error);
   }

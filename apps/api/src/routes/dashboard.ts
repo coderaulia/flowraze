@@ -1,3 +1,5 @@
+import { parseDateRange, getStartDate, previousWindow } from '../utils/date.js';
+import { attentionWhere, boardDeals, boardInclude, followUpWhere, stageSelect } from '../utils/board.js';
 import { Router } from 'express';
 import type { Prisma, SalesTarget, SalesTeamMember } from '@prisma/client';
 import prisma from '../prisma/index.js';
@@ -7,7 +9,7 @@ import { campaignScope, dealScope, getVisibleOwnerIds, leadScope } from '../util
 import { assertFeature } from '../utils/entitlements.js';
 
 const router = Router();
-import { parseDateRange, getStartDate } from '../utils/date.js';
+
 
 type WonDealWithCampaign = Prisma.DealGetPayload<{
   include: {
@@ -48,6 +50,60 @@ function buildMonthMap(windowStart: Date, windowEnd: Date): Map<string, { month:
 }
 
 router.use(authenticate, companyDataScope);
+
+router.get('/attention', async (req: AuthRequest, res, next) => {
+  try {
+    const now = Date.now();
+    const companyId = req.companyId!;
+    const deals = await dealScope(req);
+    const leads = await leadScope(req, followUpWhere(companyId, now));
+    const group = async (kind: 'overdue' | 'stalled') => {
+      const where = { ...deals, ...attentionWhere(companyId, kind, now) };
+      const [summary, rows] = await Promise.all([
+        prisma.deal.aggregate({ where, _sum: { value: true }, _count: true }),
+        prisma.deal.findMany({ where, include: boardInclude, take: 5,
+          orderBy: [kind === 'overdue' ? { expectedCloseDate: 'asc' } : { stageEnteredAt: 'asc' }, { id: 'asc' }] }),
+      ]);
+      return { count: summary._count, value: summary._sum.value ?? 0, items: await boardDeals(rows, now) };
+    };
+    const [overdueDeals, stalledDeals, count, items] = await Promise.all([
+      group('overdue'), group('stalled'), prisma.lead.count({ where: leads }),
+      prisma.lead.findMany({ where: leads, take: 5, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, fullName: true, companyName: true, phone: true, status: true } }),
+    ]);
+    res.json({ success: true, data: { overdueDeals, stalledDeals, leadsWithoutFollowUp: { count, items } } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+async function previousKpis(start: Date, leads: Prisma.LeadWhereInput, deals: Prisma.DealWhereInput) {
+  const window = previousWindow(start);
+  const [totalLeads, totalDeals, won] = await Promise.all([
+    prisma.lead.count({ where: { ...leads, createdAt: window } }),
+    prisma.deal.count({ where: { ...deals, createdAt: window } }),
+    prisma.deal.aggregate({ where: { ...deals, createdAt: undefined, isWon: true, closedAt: window },
+      _sum: { value: true }, _count: true }),
+  ]);
+  return { totalLeads, totalDeals, wonRevenue: won._sum.value ?? 0,
+    conversionRate: totalLeads ? won._count / totalLeads : 0 };
+}
+
+async function pipelineSnapshot(companyId: string, scope: Prisma.DealWhereInput) {
+  const pipeline = await prisma.pipeline.findFirst({
+    where: { companyId, isDefault: true },
+    select: { id: true, stages: { select: stageSelect, orderBy: { order: 'asc' } } },
+  });
+  if (!pipeline) return null;
+  const groups = await prisma.deal.groupBy({
+    by: ['pipelineStageId'], where: { ...scope, createdAt: undefined, pipelineId: pipeline.id },
+    _sum: { value: true }, _count: true,
+  });
+  const totals = new Map(groups.map(g => [g.pipelineStageId, g]));
+  return { pipelineId: pipeline.id, stages: pipeline.stages.map(s => ({
+    ...s, count: totals.get(s.id)?._count ?? 0, value: totals.get(s.id)?._sum.value ?? 0,
+  })) };
+}
 
 router.get('/', async (req: AuthRequest, res, next) => {
   try {
@@ -99,6 +155,9 @@ router.get('/', async (req: AuthRequest, res, next) => {
       proposalDeals,
       wonDealsForCycle,
       wonDealsForServiceType,
+      previous,
+      pipelineNow,
+      wonTotals,
       repeatClientGroups,
     ] = await Promise.all([
       prisma.lead.count({ where: leadWhere }),
@@ -138,6 +197,9 @@ router.get('/', async (req: AuthRequest, res, next) => {
         select: { value: true, lead: { select: { serviceType: true } } },
         take: 5000,
       }),
+      startDate ? previousKpis(startDate, leadWhere, dealWhere) : null,
+      pipelineSnapshot(req.companyId!, dealWhere),
+      prisma.deal.aggregate({ where: wonWhere, _sum: { value: true }, _count: true }),
       // Repeat clients: companyNames with more than one lead
       prisma.lead.groupBy({
         by: ['companyName'],
@@ -191,8 +253,8 @@ router.get('/', async (req: AuthRequest, res, next) => {
       _count: { id: true },
     });
 
-    const wonRevenue = wonDeals.reduce((sum, d) => sum + d.value, 0);
-    const conversionRate = totalLeads > 0 ? wonDeals.length / totalLeads : 0;
+    const wonRevenue = wonTotals._sum.value ?? 0;
+    const conversionRate = totalLeads > 0 ? wonTotals._count / totalLeads : 0;
 
     const leadsBySource = await prisma.lead.groupBy({
       by: ['source'],
@@ -279,6 +341,9 @@ router.get('/', async (req: AuthRequest, res, next) => {
       success: true,
       data: {
         range,
+        previous,
+        pipelineNow,
+        rangeStart: startDate ?? null,
         totalLeads,
         totalDeals,
         wonRevenue,

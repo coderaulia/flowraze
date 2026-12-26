@@ -13,6 +13,7 @@ datasource db {
 // Or via PrismaClient constructor options
 
 model Company {
+  dealStageHistory DealStageHistory[]
   id        String   @id @default(cuid())
   name      String
   slug      String   @unique
@@ -42,6 +43,7 @@ model Company {
 }
 
 model User {
+  dealStageHistory DealStageHistory[]
   id                       String    @id @default(cuid())
   companyId                String?
   email                    String    @unique
@@ -122,6 +124,31 @@ enum LeadStatus {
   unqualified
 }
 
+model DealStageHistory {
+  id          String         @id @default(cuid())
+  companyId   String
+  dealId      String
+  pipelineId  String
+  stageId     String?
+  stageName   String
+  color       String
+  order       Int
+  isWon       Boolean
+  isLost      Boolean
+  enteredAt   DateTime
+  leftAt      DateTime?
+  estimated   Boolean        @default(false)
+  changedById String?
+  company     Company        @relation(fields: [companyId], references: [id])
+  deal        Deal           @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  stage       PipelineStage? @relation(fields: [stageId], references: [id], onDelete: SetNull)
+  changedBy   User?          @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([dealId, enteredAt])
+  @@index([companyId, pipelineId, stageId])
+  @@index([stageId])
+}
+
 model Deal {
   id                String    @id @default(cuid())
   companyId         String
@@ -130,6 +157,9 @@ model Deal {
   value             Float
   pipelineId        String
   pipelineStageId   String
+  notes             String?
+  stageEnteredAt    DateTime   @default(now())
+  stageHistory      DealStageHistory[]
   isWon             Boolean   @default(false)
   isLost            Boolean   @default(false)
   ownerId           String
@@ -173,6 +203,7 @@ model Pipeline {
 }
 
 model PipelineStage {
+  dealStageHistory DealStageHistory[]
   id         String   @id @default(cuid())
   pipelineId String
   name       String

@@ -478,40 +478,31 @@ async function seedCompany(company: SeedCompany, passwordHash: string) {
     const lead = requiredFromMap(leads, deal.leadKey, 'deal lead');
     const owner = requiredFromMap(users, deal.ownerKey, 'deal owner');
     const stage = requiredFromMap(pipelineStages, deal.stage, 'deal stage');
-    await prisma.deal.upsert({
-      where: { id: deal.id },
-      update: {
-        companyId: company.id,
-        leadId: lead.id,
-        title: deal.title,
-        value: deal.value,
-        pipelineId: pipeline.id,
-        pipelineStageId: stage.id,
-        isWon: stage.isWon,
-        isLost: stage.isLost,
-        ownerId: owner.id,
-        expectedCloseDate: deal.expectedCloseDate,
-        createdAt: deal.createdAt,
-        closedAt: deal.closedAt,
-        status: stage.isWon || stage.isLost ? 'closed' : 'active',
-      },
-      create: {
-        id: deal.id,
-        companyId: company.id,
-        leadId: lead.id,
-        title: deal.title,
-        value: deal.value,
-        pipelineId: pipeline.id,
-        pipelineStageId: stage.id,
-        isWon: stage.isWon,
-        isLost: stage.isLost,
-        ownerId: owner.id,
-        expectedCloseDate: deal.expectedCloseDate,
-        createdAt: deal.createdAt,
-        closedAt: deal.closedAt,
-        status: stage.isWon || stage.isLost ? 'closed' : 'active',
-      },
-    });
+    const lastOrder = stage.isLost ? 3 : DEFAULT_PIPELINE_STAGES.find(t => t.key === deal.stage)!.order;
+    const path = DEFAULT_PIPELINE_STAGES.filter(s =>
+      s.key === deal.stage || (!s.isLost && !s.isWon && s.order < lastOrder)
+    );
+    const closedAt = deal.closedAt ?? (stage.isLost ? deal.expectedCloseDate : null);
+    const end = closedAt ?? new Date(Math.min(Date.now(), +deal.createdAt + 10 * 86400000));
+    const entered = path.map((_, i) => new Date(+deal.createdAt +
+      Math.max(0, +end - +deal.createdAt) * i / Math.max(1, path.length - 1)));
+    const data = {
+      companyId: company.id, leadId: lead.id, title: deal.title, value: deal.value,
+      pipelineId: pipeline.id, pipelineStageId: stage.id, isWon: stage.isWon, isLost: stage.isLost,
+      ownerId: owner.id, expectedCloseDate: deal.expectedCloseDate, createdAt: deal.createdAt,
+      closedAt, status: stage.isWon || stage.isLost ? 'closed' : 'active',
+      stageEnteredAt: entered[entered.length - 1]!,
+    } satisfies Prisma.DealUncheckedCreateInput;
+    await prisma.$transaction([
+      prisma.deal.upsert({ where: { id: deal.id }, update: data, create: { id: deal.id, ...data } }),
+      prisma.dealStageHistory.deleteMany({ where: { companyId: company.id, dealId: deal.id } }),
+      prisma.dealStageHistory.createMany({ data: path.map((s, i) => ({
+        id: `${deal.id}-stay-${s.key}`, companyId: company.id, dealId: deal.id, pipelineId: pipeline.id,
+        stageId: requiredFromMap(pipelineStages, s.key, 'history stage').id,
+        stageName: s.name, color: s.color, order: s.order, isWon: s.isWon, isLost: s.isLost,
+        enteredAt: entered[i]!, leftAt: entered[i + 1] ?? null, changedById: owner.id,
+      })) }),
+    ]);
   }
 
   for (const activity of company.activities) {
@@ -649,14 +640,15 @@ async function main() {
         { id: 'seed-deal-premium-plan', leadKey: 'lisa', title: 'Premium Plan', value: 100_000_000, stage: 'won', ownerKey: 'manager', expectedCloseDate: monthsAgo(3, 15), createdAt: monthsAgo(3, 8), closedAt: monthsAgo(3, 15) },
         { id: 'seed-deal-annual-subscription', leadKey: 'william', title: 'Annual Subscription', value: 50_000_000, stage: 'won', ownerKey: 'employee', expectedCloseDate: monthsAgo(2, 18), createdAt: monthsAgo(2, 10), closedAt: monthsAgo(2, 18) },
         { id: 'seed-deal-growth-package', leadKey: 'kevin', title: 'Growth Package', value: 35_000_000, stage: 'won', ownerKey: 'manager', expectedCloseDate: monthsAgo(1, 20), createdAt: monthsAgo(1, 8), closedAt: monthsAgo(1, 20) },
-        { id: 'seed-deal-design-retainer', leadKey: 'emma', title: 'Design Retainer', value: 20_000_000, stage: 'proposal', ownerKey: 'manager', expectedCloseDate: monthsAgo(-1, 15), createdAt: monthsAgo(4, 20), closedAt: null },
-        { id: 'seed-deal-consulting-bundle', leadKey: 'robert', title: 'Consulting Bundle', value: 45_000_000, stage: 'negotiation', ownerKey: 'employee', expectedCloseDate: monthsAgo(-1, 30), createdAt: monthsAgo(3, 12), closedAt: null },
+        { id: 'seed-deal-design-retainer', leadKey: 'emma', title: 'Design Retainer', value: 20_000_000, stage: 'proposal', ownerKey: 'manager', expectedCloseDate: monthsAgo(1, 15), createdAt: monthsAgo(4, 20), closedAt: null },
+        { id: 'seed-deal-consulting-bundle', leadKey: 'robert', title: 'Consulting Bundle', value: 45_000_000, stage: 'negotiation', ownerKey: 'employee', expectedCloseDate: monthsAgo(1, 12), createdAt: monthsAgo(3, 12), closedAt: null },
         { id: 'seed-deal-starter-package', leadKey: 'jennifer', title: 'Starter Package', value: 15_000_000, stage: 'qualified', ownerKey: 'manager', expectedCloseDate: monthsAgo(-2, 10), createdAt: monthsAgo(2, 25), closedAt: null },
         { id: 'seed-deal-healthtech-saas', leadKey: 'sandra', title: 'HealthTech SaaS', value: 30_000_000, stage: 'new', ownerKey: 'employee', expectedCloseDate: monthsAgo(-2, 20), createdAt: monthsAgo(1, 16), closedAt: null },
         { id: 'seed-deal-logistics-platform', leadKey: 'mark', title: 'Logistics Platform', value: 60_000_000, stage: 'qualified', ownerKey: 'manager', expectedCloseDate: monthsAgo(-1, 15), createdAt: monthsAgo(0, 5), closedAt: null },
         { id: 'seed-deal-basic-package', leadKey: 'amanda', title: 'Basic Package', value: 10_000_000, stage: 'lost', ownerKey: 'employee', expectedCloseDate: monthsAgo(1, 28), createdAt: monthsAgo(2, 23), closedAt: null },
       ],
       activities: [
+        { id: 'seed-activity-robert-revision', leadKey: 'robert', type: 'call', content: 'Procurement requested a revised quote.', createdByKey: 'employee', createdAt: new Date(Date.now() - 2 * 86400000) },
         { id: 'seed-activity-john-discovery-note', leadKey: 'john', type: 'note', content: 'Initial discovery call completed. Client interested in enterprise features.', createdByKey: 'manager', createdAt: monthsAgo(5, 6) },
         { id: 'seed-activity-emma-demo-follow-up', leadKey: 'emma', type: 'follow_up', content: 'Scheduled demo for next week.', createdByKey: 'manager', createdAt: monthsAgo(5, 14) },
         { id: 'seed-activity-lisa-contract-note', leadKey: 'lisa', type: 'note', content: 'Contract signed. Implementation starting soon.', createdByKey: 'manager', createdAt: monthsAgo(3, 16) },

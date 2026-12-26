@@ -15,7 +15,7 @@ import {
   requireString,
   setIfPresent,
 } from '../utils/request.js';
-import { getQueryDate, getQueryNumber, getQueryString } from '../utils/query.js';
+import { getQueryDate, getQueryEndDate, getQueryNumber, getQueryString } from '../utils/query.js';
 import { assertUserInCompany, campaignScope } from '../utils/data-scope.js';
 import { assertFeature } from '../utils/entitlements.js';
 
@@ -31,7 +31,7 @@ router.get('/', async (req: AuthRequest, res, next) => {
     const minCost = getQueryNumber(req.query.minCost, 'minCost');
     const maxCost = getQueryNumber(req.query.maxCost, 'maxCost');
     const createdFrom = getQueryDate(req.query.createdFrom, 'createdFrom');
-    const createdTo = getQueryDate(req.query.createdTo, 'createdTo');
+    const createdTo = getQueryEndDate(req.query.createdTo, 'createdTo');
     const startFrom = getQueryDate(req.query.startFrom, 'startFrom');
     const startTo = getQueryDate(req.query.startTo, 'startTo');
     const where: Prisma.CampaignWhereInput = {};
