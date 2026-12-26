@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { MessageCircle, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
+import { MessageCircle, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -29,6 +29,7 @@ import { get, post, put, del } from '@/lib/api';
 import { hasFormErrors, isValidEmail, type FormErrors } from '@/lib/form-validation';
 import { parseLeadImportFile, type LeadImportRow } from '@/lib/lead-import';
 import { createWhatsAppChatUrl } from '@/lib/whatsapp';
+import { formatFilterDateLabel, toDateInputValue } from '@/lib/crm-links';
 import type { Lead } from '@/types';
 
 const PAGE_LIMIT = 10;
@@ -108,6 +109,7 @@ export function LeadsPage() {
   const search = searchParams.get('search') ?? '';
   const statusFilter = searchParams.get('status') ?? 'all';
   const sourceFilter = searchParams.get('source') ?? '';
+  const attentionFilter = searchParams.get('attention') ?? '';
   const createdFrom = searchParams.get('createdFrom') ?? '';
   const createdTo = searchParams.get('createdTo') ?? '';
   const page = Math.max(1, Number(searchParams.get('page')) || 1);
@@ -182,6 +184,9 @@ export function LeadsPage() {
     if (sourceFilter) {
       params.set('source', sourceFilter);
     }
+    if (attentionFilter === 'no_follow_up') {
+      params.set('attention', attentionFilter);
+    }
     if (createdFrom) {
       params.set('createdFrom', createdFrom);
     }
@@ -198,7 +203,7 @@ export function LeadsPage() {
       setPagination(response.pagination ?? { page, limit: PAGE_LIMIT, total: response.data.length });
     }
     setIsLoading(false);
-  }, [createdFrom, createdTo, page, search, sourceFilter, statusFilter]);
+  }, [attentionFilter, createdFrom, createdTo, page, search, sourceFilter, statusFilter]);
 
   useEffect(() => {
     fetchLeads();
@@ -434,15 +439,61 @@ export function LeadsPage() {
         />
         <Input
           type="date"
-          value={createdFrom}
+          aria-label="Created from"
+          value={toDateInputValue(createdFrom)}
           onChange={(e) => handleFilterChange('createdFrom', e.target.value)}
         />
         <Input
           type="date"
-          value={createdTo}
+          aria-label="Created to"
+          value={toDateInputValue(createdTo)}
           onChange={(e) => handleFilterChange('createdTo', e.target.value)}
         />
       </div>
+
+      {(attentionFilter === 'no_follow_up' || createdFrom || createdTo) && (
+        <div className="flex flex-wrap items-center gap-2" aria-label="Active filters">
+          {attentionFilter === 'no_follow_up' && (
+            <span className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
+              Needs follow-up (7+ days)
+              <button
+                type="button"
+                aria-label="Remove needs follow-up filter"
+                onClick={() => handleFilterChange('attention', '')}
+                className="rounded-full p-0.5 hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </span>
+          )}
+          {createdFrom && (
+            <span className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full bg-surface-container px-3 py-1 text-xs font-semibold text-on-surface">
+              Created from {formatFilterDateLabel(createdFrom)}
+              <button
+                type="button"
+                aria-label="Remove created from filter"
+                onClick={() => handleFilterChange('createdFrom', '')}
+                className="rounded-full p-0.5 hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </span>
+          )}
+          {createdTo && (
+            <span className="inline-flex min-h-[32px] items-center gap-1.5 rounded-full bg-surface-container px-3 py-1 text-xs font-semibold text-on-surface">
+              Created to {formatFilterDateLabel(createdTo)}
+              <button
+                type="button"
+                aria-label="Remove created to filter"
+                onClick={() => handleFilterChange('createdTo', '')}
+                className="rounded-full p-0.5 hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="rounded-lg bg-white border border-gray-200 overflow-x-auto">
         {isLoading ? (

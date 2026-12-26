@@ -12,51 +12,35 @@ B2B platforms often feel static and heavy; this system aims to feel structural y
 
 The palette balances the deep, authoritative weight of Deep Indigo with the high-energy "Growth" signal of Vibrant Green.
 
-### CSS Custom Properties (defined in `apps/web/src/index.css`)
+### Theme Tokens (defined in `apps/web/tailwind.config.js`)
 
-```css
-:root {
-  --surface: #0b1326;
-  --surface-container: #171f33;
-  --surface-container-high: #222a3d;
-  --surface-container-lowest: #060e20;
-  --primary: #bcc3ff;
-  --primary-container: #1e2a78;
-  --secondary: #4ae176;
-  --tertiary: #ffb595;
-  --on-surface-variant: #c6c5d3;
-  --outline-variant: #454651;
-  --error: #ffb4ab;
-}
-```
+The live application uses a **light tonal theme** defined in `apps/web/tailwind.config.js`:
+
+| Layer | Token | Hex | Usage |
+|-------|-------|-----|-------|
+| Base | `surface` | `#f7f9fb` | Page background, app shell |
+| Deepest Recess / Card Lift | `surface-container-lowest` | `#FFFFFF` | Interactive rows, tooltips, inset surfaces |
+| Low Container | `surface-container-low` | `#F2F4F6` | Sidebar, subtle inset bands, empty states |
+| Primary Container | `surface-container` | `#eceef0` | Cards, panels, range picker container |
+| Elevated | `surface-container-high` | `#E6E8EA` | Hover states, bar tracks, active pills |
+| Highest | `surface-container-highest` | `#E0E3E5` | Pressed or high-emphasis tonal accents |
+
+Semantic colors:
+- `primary`: `#1E2A78` (`primary-container`: `#2A3BB0`, `primary-text`: `#BCC3FF`, `on-primary`: `#FFFFFF`)
+- `secondary`: `#22C55E` (growth and positive indicators, paired with text/icons)
+- `tertiary`: `#7E3000` (warm accent for neutral or stalled indicators)
+- `error`: `#BA1A1A`
+- `on-surface`: `#191C1E`
+- `on-surface-variant`: `#464555`
+- `outline-variant`: `#C7C4D8`
 
 ### The "No-Line" Rule
 
 **Standard 1px borders are strictly prohibited for sectioning.** To achieve a premium feel, boundaries must be defined solely through background color shifts or subtle tonal transitions. A `surface-container` section sitting on a `surface` background provides all the definition a professional user needs without the visual "noise" of a stroke.
 
-### Surface Hierarchy & Nesting
-
-Treat the UI as a series of physical layers — stacked sheets of frosted glass or fine architectural paper.
-
-| Layer | Token | Hex | Usage |
-|-------|-------|-----|-------|
-| Base | `--surface` | #0b1326 | Page background, app shell |
-| Primary Container | `--surface-container` | #171f33 | Cards, sidebar, content panels |
-| Elevated | `--surface-container-high` | #222a3d | Hover states, active cards, chart backgrounds |
-| Deepest Recess | `--surface-container-lowest` | #060e20 | Inset search bars, input fields, secondary nav |
-
 ### The Glass & Gradient Rule
 
-To prevent the dark mode from feeling "flat," use **Glassmorphism** for floating elements (Modals, Popovers).
-
-```css
-.glass {
-  background: rgba(23, 31, 51, 0.6);
-  backdrop-filter: blur(20px);
-}
-```
-
-**Signature Texture:** Main CTAs and Hero backgrounds should utilize a subtle linear gradient: `--primary-container` (#1e2a78) transitioning to `--primary` (#bcc3ff) at a 120-degree angle to provide a metallic, high-fidelity sheen.
+Use subtle translucency for floating overlays (Modals, Popovers) and the signature CTA gradient (`bg-cta-gradient`: `#1E2A78` to `#2A3BB0`) on primary calls to action.
 
 ---
 
@@ -74,7 +58,7 @@ font-family: 'Inter', system-ui, sans-serif;
 |-------|-------|-------|
 | Display (lg/md/sm) | "Big Picture" moments, hero headlines | Letter-spacing `-0.02em`, dense and authoritative |
 | Headline (lg/md/sm) | Section starts | Significant spacing above (`4rem`) to let content breathe |
-| Title & Body | Most prose uses `body-lg` | Never lighter than `--on-surface-variant` (#c6c5d3) for AA accessibility |
+| Title & Body | Most prose uses `body-lg` | Never lighter than `on-surface-variant` (`#464555`) on light surfaces for AA accessibility |
 | Labels | Data labels, metadata | All-caps with `+0.05em` letter spacing for a technical aesthetic |
 
 ### Font Weights in Use
@@ -91,8 +75,8 @@ font-family: 'Inter', system-ui, sans-serif;
 Traditional drop shadows are a fallback of the past. In this system, depth is achieved through the **Layering Principle**.
 
 - **Tonal Lift:** Place a `surface-container-high` card on a `surface-container` background. The shift in hex value creates a "soft lift" that feels integrated into the architecture.
-- **Ambient Shadows:** If a floating effect is required (e.g., a primary dropdown), use a shadow with a `48px` blur and `4%` opacity. The shadow color must be a tinted version of the surface — use `#000000` only on the darkest layers.
-- **The "Ghost Border":** If accessibility requires a stroke, use `--outline-variant` (#454651) at **15% opacity**. It should be felt, not seen.
+- **Ambient Shadows:** If a floating effect is required (e.g., tooltips or dropdowns), use `shadow-editorial` (`0 12px 32px -4px rgba(79, 70, 229, 0.08)`).
+- **The "Ghost Border":** If accessibility requires a stroke, use `outline-variant` (`#C7C4D8`) at low opacity. It should be felt, not seen.
 - **Glassmorphism:** Use the `.glass` class on floating elements to allow the deep indigo backgrounds to bleed through, softening the edges of the UI.
 
 ---
@@ -125,14 +109,12 @@ Forbid the use of divider lines between list items. Instead:
 
 Cards implemented in `components/ui/card.tsx` with tonal elevation variants.
 
-### Data Visualization (Recharts)
+### Data Visualization (Recharts & Funnel)
 
-- Use `--secondary` (#4ae176) for growth/positive metrics
-- Use `--tertiary` (#ffb595) for neutral metrics
-- Use `--primary` (#bcc3ff) for primary data series
-- All charts must use `--surface-container-high` background
-- Tooltips: dark theme (`surface-container-high` background with `on-surface` text)
-- Implemented in dashboard, analytics, and targets pages
+- Use theme tokens (`primary`, `secondary`, `tertiary`, `primary-container`, `on-surface-variant`) instead of hardcoded hex values; pipeline stage colors come directly from the API.
+- Tooltips use the light tonal palette (`bg-surface-container-lowest` with `shadow-editorial` and `text-on-surface`).
+- Interactive charts must provide keyboard-reachable alternatives (such as linked source chips or focusable stage rows) and never rely on hover-only details.
+- Implemented in dashboard, analytics, and targets pages.
 
 ### Kanban Board (Deals Pipeline)
 
@@ -184,8 +166,8 @@ Dashboard, Companies, Company Detail, Billing, Users — same `Layout` shell wit
 ### Do:
 - **DO** use extreme white space. If you think there is enough room, add `1.5x` more.
 - **DO** overlap elements. Let a card sit 20px over a header background to create architectural depth.
-- **DO** use `--secondary` (#4ae176) for micro-interactions, like success checkmarks or tiny "Live" pips.
-- **DO** use CSS custom properties for all color values — never hardcode hex in components.
+- **DO** pair `secondary` (`#22C55E`) and `error` (`#BA1A1A`) signals with icons and clear text labels (never decorative "Live" badges).
+- **DO** use Tailwind theme tokens for all UI colors — never hardcode hex in components (stage colors come from the API).
 - **DO** use the `.glass` class for floating/overlay elements.
 - **DO** use Radix UI primitives for accessible interactive components.
 
@@ -196,7 +178,7 @@ Dashboard, Companies, Company Detail, Billing, Users — same `Layout` shell wit
 - **DON'T** crowd the navigation. A premium experience feels unhurried.
 - **DON'T** ignore mobile constraints. Fixed sidebars must collapse into a hamburger menu on screens < 1024px.
 - **DON'T** mix editorial whitespace with cluttered headers. Keep the global search and user profile minimalist.
-- **DON'T** use light-mode tooltip defaults. All tooltips must match the dark theme.
+- **DON'T** use heavy borders or dark-mode tooltip defaults on light surfaces. Tooltips should match the light tonal surface palette.
 - **DON'T** introduce new color values without adding them as CSS custom properties first.
 
 ---
@@ -226,7 +208,7 @@ Dashboard, Companies, Company Detail, Billing, Users — same `Layout` shell wit
 
 ## 9. Accessibility Notes
 
-- All body text uses minimum `--on-surface-variant` (#c6c5d3) on `--surface` (#0b1326) for AA contrast compliance
+- All body text uses at least `on-surface-variant` (`#464555`) on light surfaces (`#f7f9fb` / `#eceef0`) for AA contrast compliance
 - Interactive components use Radix UI primitives for keyboard navigation and screen reader support
 - Focus indicators use `--primary` accent (2px bottom border on inputs, ring on buttons)
 - Mobile navigation is fully keyboard-accessible
