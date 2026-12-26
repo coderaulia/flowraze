@@ -1,504 +1,401 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { Badge } from '@/components/ui/badge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { FieldError } from '@/components/ui/field-error';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Plus } from 'lucide-react';
+import { request } from '@/components/deals/api';
+import { Board } from '@/components/deals/board';
+import { DealFormDialog, type FormTarget } from '@/components/deals/deal-form-dialog';
+import { DealPanel } from '@/components/deals/deal-panel';
+import { BoardFilters } from '@/components/deals/filters';
+import { DIALOG, SELECT_MENU } from '@/components/deals/format';
+import { QuickAdd, type QuickDraft } from '@/components/deals/quick-add';
+import { StageConfirmDialog, type PendingClose } from '@/components/deals/stage-confirm-dialog';
+import { useBoardData, useDealList, useOtherMatches } from '@/components/deals/use-board-data';
 import { ExportControls } from '@/components/export-controls';
-import { get, post, put, del } from '@/lib/api';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { toast } from '@/components/ui/toast';
 import { useAuthStore } from '@/hooks/useAuthStore';
+import { del } from '@/lib/api';
 import {
-  hasFormErrors,
-  isPositiveNumber,
-  isValidDateValue,
-  type FormErrors,
-} from '@/lib/form-validation';
+  BOARD_FILTERS,
+  boardQuery,
+  filterChips,
+  hasActiveFilters,
+  resolvePipeline,
+  singular,
+} from '@/lib/deal-board';
 import { formatCurrency } from '@/lib/utils';
-import type { Deal, Lead, Pipeline, PipelineStage } from '@/types';
-
-type DealFormData = {
-  leadId: string;
-  title: string;
-  value: number;
-  pipelineStageId: string;
-  expectedCloseDate: string;
-  notes: string;
-};
-
-function validateDealForm(data: DealFormData): FormErrors {
-  const errors: FormErrors = {};
-  if (!data.leadId) errors.leadId = 'Lead is required';
-  if (!data.title.trim()) errors.title = 'Deal title is required';
-  if (!isPositiveNumber(data.value)) errors.value = 'Value must be greater than zero';
-  if (data.expectedCloseDate && !isValidDateValue(data.expectedCloseDate)) {
-    errors.expectedCloseDate = 'Enter a valid close date';
-  }
-  return errors;
-}
+import type { BoardDeal, BoardStage } from '@/types/crm-views';
 
 export function DealsPage() {
   const { user } = useAuthStore();
   const dealLabel = user?.entitlements?.dealLabel ?? 'Deals';
+  const entity = singular(dealLabel);
   const [searchParams, setSearchParams] = useSearchParams();
-  const [deals, setDeals] = useState<Deal[]>([]);
-  const [leads, setLeads] = useState<Lead[]>([]);
-  const [pipeline, setPipeline] = useState<Pipeline | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [draggedDeal, setDraggedDeal] = useState<Deal | null>(null);
-  const [editingDeal, setEditingDeal] = useState<Deal | null>(null);
-  const [deletingDeal, setDeletingDeal] = useState<Deal | null>(null);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  const [formErrors, setFormErrors] = useState<FormErrors>({});
-  const [formError, setFormError] = useState('');
-  const search = searchParams.get('search') ?? '';
-  const stageFilter = searchParams.get('stage') ?? 'all';
-  const statusFilter = searchParams.get('status') ?? 'all';
-  const minValue = searchParams.get('minValue') ?? '';
-  const maxValue = searchParams.get('maxValue') ?? '';
+  const location = useLocation();
+  const navigate = useNavigate();
+  const data = useBoardData(user?.role === 'admin');
+  const { store, deals, pipelines, leads, owners } = data;
 
-  const stages: PipelineStage[] = pipeline?.stages ?? [];
-  const defaultStageId = stages[0]?.id ?? '';
+  const pipeline = pipelines ? resolvePipeline(pipelines, searchParams) : null;
+  const stages: BoardStage[] = useMemo(() => pipeline?.stages ?? [], [pipeline]);
+  const query = useMemo(() => boardQuery(searchParams, pipeline?.id ?? null), [searchParams, pipeline?.id]);
+  const list = useDealList(data, pipelines ? query.toString() : null);
+  const { reload } = list;
+  // Dashboard totals cover every pipeline, so point to matches this board can't show.
+  const spansPipelines =
+    !!pipelines && pipelines.length > 1 && hasActiveFilters(searchParams) &&
+    !searchParams.get('stage') && !searchParams.get('reachedStage');
+  const otherMatches = useOtherMatches(
+    spansPipelines ? boardQuery(searchParams, null).toString() : null,
+    pipeline?.id
+  );
 
-  const [formData, setFormData] = useState<DealFormData>({
-    leadId: '',
-    title: '',
-    value: 0,
-    pipelineStageId: '',
-    expectedCloseDate: '',
-    notes: '',
+  const [formTarget, setFormTarget] = useState<FormTarget | null>(null);
+  const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
+  const [deletingDeal, setDeletingDeal] = useState<BoardDeal | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [panelReloads, setPanelReloads] = useState(0);
+
+  // Card callbacks stay stable so typing in a filter doesn't re-render every card.
+  const latest = useRef({ searchParams, state: location.state, stages });
+  useLayoutEffect(() => {
+    latest.current = { searchParams, state: location.state, stages };
   });
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    const params = new URLSearchParams();
-    if (search) params.set('search', search);
-    if (stageFilter !== 'all') params.set('pipelineStageId', stageFilter);
-    if (statusFilter !== 'all') params.set('status', statusFilter);
-    if (minValue) params.set('minValue', minValue);
-    if (maxValue) params.set('maxValue', maxValue);
-    const query = params.toString();
+  const setParam = useCallback(
+    (key: string, value: string) => {
+      const next = new URLSearchParams(latest.current.searchParams);
+      if (!value || value === 'all') next.delete(key);
+      else next.set(key, value);
+      if (key === 'pipeline') {
+        next.delete('stage');
+        next.delete('reachedStage');
+      }
+      latest.current.searchParams = next;
+      setSearchParams(next, { replace: true });
+    },
+    [setSearchParams]
+  );
 
-    const [dealsRes, leadsRes, pipelinesRes] = await Promise.all([
-      get<Deal[]>(`/deals${query ? `?${query}` : ''}`),
-      get<Lead[]>('/leads'),
-      get<Pipeline[]>('/pipelines'),
-    ]);
-    if (dealsRes.success && dealsRes.data) setDeals(dealsRes.data);
-    if (leadsRes.success && leadsRes.data) setLeads(leadsRes.data);
-    if (pipelinesRes.success && pipelinesRes.data) {
-      const defaultPipeline = pipelinesRes.data.find((p) => p.isDefault) ?? pipelinesRes.data[0] ?? null;
-      setPipeline(defaultPipeline);
-      setFormData((prev) => ({
-        ...prev,
-        pipelineStageId: prev.pipelineStageId || defaultPipeline?.stages[0]?.id || '',
-      }));
-    }
-    setIsLoading(false);
-  }, [maxValue, minValue, search, stageFilter, statusFilter]);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
-  const handleFilterChange = (key: string, value: string) => {
-    const nextParams = new URLSearchParams(searchParams);
-    if (!value || value === 'all') {
-      nextParams.delete(key);
-    } else {
-      nextParams.set(key, value);
-    }
-    setSearchParams(nextParams, { replace: true });
+  const clearFilters = () => {
+    const next = new URLSearchParams(searchParams);
+    BOARD_FILTERS.forEach((key) => next.delete(key));
+    // Keep the board that a stage link was showing.
+    if (pipeline) next.set('pipeline', pipeline.id);
+    setSearchParams(next, { replace: true });
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const validationErrors = validateDealForm(formData);
-    setFormErrors(validationErrors);
-    setFormError('');
+  const openPanel = useCallback(
+    (deal: BoardDeal) => {
+      const next = new URLSearchParams(latest.current.searchParams);
+      next.set('deal', deal.id);
+      setSearchParams(next, { state: { fromBoard: true } });
+    },
+    [setSearchParams]
+  );
 
-    if (hasFormErrors(validationErrors)) return;
-
-    const payload = {
-      ...formData,
-      title: formData.title.trim(),
-      value: Number(formData.value),
-      expectedCloseDate: formData.expectedCloseDate || undefined,
-      notes: formData.notes.trim(),
-    };
-    const response = editingDeal
-      ? await put<Deal>(`/deals/${editingDeal.id}`, payload)
-      : await post<Deal>('/deals', payload);
-
-    if (response.success) {
-      fetchData();
-      closeModal();
-    } else {
-      setFormError(response.error || `Unable to ${editingDeal ? 'save' : 'add'} deal`);
+  const closePanel = useCallback(() => {
+    if ((latest.current.state as { fromBoard?: boolean } | null)?.fromBoard) {
+      navigate(-1);
+      return;
     }
-  };
+    const next = new URLSearchParams(latest.current.searchParams);
+    next.delete('deal');
+    setSearchParams(next, { replace: true });
+  }, [navigate, setSearchParams]);
 
-  const handleDragStart = (deal: Deal) => setDraggedDeal(deal);
-  const handleDragOver = (e: React.DragEvent) => e.preventDefault();
+  const commitMove = useCallback(
+    async (deal: BoardDeal, stage: BoardStage, options: { value?: number; reason?: string; isUndo?: boolean } = {}) => {
+      const moving = store.move(deal, stage, options.value);
+      const result = await moving;
+      if (result.status === 'superseded') return;
+      if (result.status === 'failed') {
+        toast({
+          tone: 'error',
+          message: result.conflict
+            ? `Someone else moved ${deal.title}. The board has been refreshed.`
+            : `Couldn't move ${deal.title}: ${result.error}`,
+        });
+        if (result.conflict) {
+          reload();
+          setPanelReloads((n) => n + 1);
+        }
+        return;
+      }
 
-  const handleDrop = async (e: React.DragEvent, stageId: string) => {
-    e.preventDefault();
-    if (draggedDeal && draggedDeal.pipelineStageId !== stageId) {
-      const response = await put<Deal>(`/deals/${draggedDeal.id}`, { pipelineStageId: stageId });
-      if (response.success) fetchData();
-    }
-    setDraggedDeal(null);
-  };
+      const { fromStage, deal: moved } = result;
+      if (options.reason) {
+        const note = await request('post', '/activities', {
+          leadId: moved.lead.id,
+          type: 'note',
+          content: options.reason,
+        });
+        // 409 means the same note is already on the lead.
+        if (note.error && note.status !== 409) {
+          toast({ tone: 'error', message: `Moved, but the reason wasn't saved: ${note.error}` });
+        }
+      }
+      toast({
+        message: options.isUndo ? `${moved.title} is back in ${stage.name}` : `${moved.title} moved to ${stage.name}`,
+        action: options.isUndo
+          ? undefined
+          : {
+              label: 'Undo',
+              onClick: () => {
+                const current = store.getPending(moved.id) ?? store.getDeals().find((d) => d.id === moved.id) ?? moved;
+                // A later move wins over an old Undo button.
+                if (current.pipelineStageId !== stage.id) return;
+                const value = options.value === undefined ? undefined : deal.value;
+                void commitMove(current, fromStage, { value, isUndo: true });
+              },
+            },
+      });
+    },
+    [store, reload]
+  );
 
-  const closeModal = () => {
-    setIsModalOpen(false);
-    setEditingDeal(null);
-    setFormData({
-      leadId: '',
-      title: '',
-      value: 0,
-      pipelineStageId: defaultStageId,
-      expectedCloseDate: '',
-      notes: '',
+  const requestMove = useCallback(
+    (deal: BoardDeal, stage: BoardStage) => {
+      if (deal.pipelineStageId === stage.id) return;
+      if (stage.isWon || stage.isLost) setPendingClose({ deal, stage });
+      else void commitMove(deal, stage);
+    },
+    [commitMove, setPendingClose]
+  );
+
+  const openForm = useCallback((stageId: string, draft?: QuickDraft) => {
+    setFormTarget({
+      deal: null,
+      initial: {
+        leadId: draft?.leadId ?? '',
+        title: draft?.title ?? '',
+        value: Number(draft?.value ?? 0),
+        pipelineStageId: stageId,
+        expectedCloseDate: '',
+        notes: '',
+      },
     });
-    setFormErrors({});
-    setFormError('');
-  };
+  }, [setFormTarget]);
 
-  const openEditModal = (deal: Deal) => {
-    setEditingDeal(deal);
-    setFormData({
-      leadId: deal.leadId,
-      title: deal.title,
-      value: deal.value,
-      pipelineStageId: deal.pipelineStageId,
-      expectedCloseDate: deal.expectedCloseDate
-        ? new Date(deal.expectedCloseDate).toISOString().split('T')[0] ?? ''
-        : '',
-      notes: '',
+  const openEdit = useCallback((deal: BoardDeal) => {
+    setFormTarget({
+      deal,
+      initial: {
+        leadId: deal.lead.id,
+        title: deal.title,
+        value: deal.value,
+        pipelineStageId: deal.pipelineStageId,
+        expectedCloseDate: deal.expectedCloseDate?.slice(0, 10) ?? '',
+        notes: deal.notes ?? '',
+      },
     });
-    setIsModalOpen(true);
+  }, [setFormTarget]);
+
+  const panelId = searchParams.get('deal');
+  const stagesFor = useCallback(
+    (pipelineId: string): BoardStage[] => pipelines?.find((p) => p.id === pipelineId)?.stages ?? [],
+    [pipelines]
+  );
+
+  const handleSaved = (deal: BoardDeal, stageChange: BoardStage | null) => {
+    toast({ message: formTarget?.deal ? `${deal.title} saved` : `${deal.title} added` });
+    setFormTarget(null);
+    setPanelReloads((n) => n + 1);
+    list.reload();
+    if (stageChange) requestMove(deal, stageChange);
   };
 
   const handleDelete = async () => {
     if (!deletingDeal) return;
+    setIsDeleting(true);
     const response = await del(`/deals/${deletingDeal.id}`);
+    setIsDeleting(false);
     if (response.success) {
-      fetchData();
-      setIsDeleteModalOpen(false);
+      store.remove(deletingDeal.id);
+      toast({ message: `${deletingDeal.title} deleted` });
+      if (panelId === deletingDeal.id) closePanel();
       setDeletingDeal(null);
+      list.reload();
+    } else {
+      toast({ tone: 'error', message: response.error || `Couldn't delete ${deletingDeal.title}` });
     }
   };
 
-  const getDealsByStage = (stageId: string) =>
-    deals.filter((d) => d.pipelineStageId === stageId);
-
-  const getStageValue = (stageId: string) =>
-    getDealsByStage(stageId).reduce((sum, deal) => sum + deal.value, 0);
-
-  const getLeadName = (leadId: string) =>
-    leads.find((l) => l.id === leadId)?.fullName || 'Unknown';
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="text-on-surface-variant">Loading deals...</div>
-      </div>
-    );
-  }
+  const chips = filterChips(searchParams, {
+    stageName: (id) => pipelines?.flatMap((p) => p.stages).find((s) => s.id === id)?.name,
+    ownerName: (id) => owners.find((o) => o.id === id)?.name,
+    money: formatCurrency,
+  });
+  const filtered = hasActiveFilters(searchParams);
+  const isFirstLoad = !list.hasLoaded;
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6 text-on-surface">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-primary">{dealLabel}</h1>
-          <p className="text-on-surface-variant mt-1">
-            {pipeline ? pipeline.name : 'Track your sales pipeline'}
+          <p className="mt-1 text-on-surface-variant">
+            {pipeline?.name ?? 'Track your sales pipeline'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <ExportControls entity="deals" queryParams={searchParams} />
-          <Button onClick={() => { setFormData((f) => ({ ...f, pipelineStageId: defaultStageId })); setIsModalOpen(true); }}>
-            <Plus className="h-4 w-4 mr-2" />
-            Add Deal
+          {pipelines && pipelines.length > 1 && pipeline && (
+            <Select value={pipeline.id} onValueChange={(id) => setParam('pipeline', id)}>
+              <SelectTrigger aria-label="Pipeline" className="w-52">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className={SELECT_MENU}>
+                {pipelines.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <ExportControls entity="deals" queryParams={query} />
+          <Button disabled={!stages.length} onClick={() => openForm(stages[0]?.id ?? '')}>
+            <Plus className="mr-2 h-4 w-4" />
+            Add {entity.toLowerCase()}
           </Button>
         </div>
       </div>
 
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-          <Input
-            className="pl-10"
-            placeholder="Search deals..."
-            value={search}
-            onChange={(e) => handleFilterChange('search', e.target.value)}
-          />
+      <BoardFilters
+        params={searchParams}
+        stages={stages}
+        owners={owners}
+        chips={chips}
+        onChange={setParam}
+        onClear={clearFilters}
+      />
+
+      {otherMatches.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-on-surface-variant">
+          <span>More matches in other pipelines:</span>
+          {otherMatches.map(([id, count]) => (
+            <Button key={id} size="sm" variant="secondary" onClick={() => setParam('pipeline', id)}>
+              {pipelines?.find((p) => p.id === id)?.name ?? 'Other'} ({count})
+            </Button>
+          ))}
         </div>
-        <Select value={stageFilter} onValueChange={(value) => handleFilterChange('stage', value)}>
-          <SelectTrigger>
-            <SelectValue placeholder="Stage" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All stages</SelectItem>
-            {stages.map((stage) => (
-              <SelectItem key={stage.id} value={stage.id}>
-                {stage.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={statusFilter} onValueChange={(value) => handleFilterChange('status', value)}>
-          <SelectTrigger>
-            <SelectValue placeholder="Status" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All statuses</SelectItem>
-            <SelectItem value="active">Active</SelectItem>
-            <SelectItem value="closed">Closed</SelectItem>
-          </SelectContent>
-        </Select>
-        <Input
-          min="0"
-          placeholder="Min value"
-          type="number"
-          value={minValue}
-          onChange={(e) => handleFilterChange('minValue', e.target.value)}
-        />
-        <Input
-          min="0"
-          placeholder="Max value"
-          type="number"
-          value={maxValue}
-          onChange={(e) => handleFilterChange('maxValue', e.target.value)}
-        />
-      </div>
+      )}
 
-      <div className="flex gap-4 overflow-x-auto pb-4 snap-x snap-mandatory scroll-p-4">
-        {stages.map((stage) => (
-          <div
-            key={stage.id}
-            className="flex-shrink-0 w-[85vw] sm:w-72 snap-center"
-            onDragOver={handleDragOver}
-            onDrop={(e) => handleDrop(e, stage.id)}
-          >
-            <div className="rounded-lg bg-gray-100 p-3">
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <div
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: stage.color }}
-                  />
-                  <span className="text-sm font-medium text-primary">
-                    {stage.name}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-on-surface-variant">
-                    {formatCurrency(getStageValue(stage.id))}
-                  </span>
-                  <Badge variant="default">
-                    {getDealsByStage(stage.id).length}
-                  </Badge>
-                </div>
-              </div>
+      <p role="status" className="sr-only">{list.isBusy && !isFirstLoad ? 'Updating' : ''}</p>
 
-              <div className="space-y-2 min-h-[200px]">
-                {getDealsByStage(stage.id).map((deal) => (
-                  <div
-                    key={deal.id}
-                    draggable
-                    onDragStart={() => handleDragStart(deal)}
-                    className={`p-3 rounded-lg bg-white cursor-move hover:bg-gray-50 transition-colors ${
-                      draggedDeal?.id === deal.id ? 'opacity-50' : ''
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <h4 className="font-medium text-primary text-sm truncate">
-                        {deal.title}
-                      </h4>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          aria-label={`Edit ${deal.title}`}
-                          className="rounded p-1 text-slate-500 hover:bg-gray-100 hover:text-primary"
-                          type="button"
-                          onClick={() => openEditModal(deal)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          aria-label={`Delete ${deal.title}`}
-                          className="rounded p-1 text-slate-500 hover:bg-gray-100 hover:text-error"
-                          type="button"
-                          onClick={() => {
-                            setDeletingDeal(deal);
-                            setIsDeleteModalOpen(true);
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-xs text-on-surface-variant mt-1 truncate">
-                      {getLeadName(deal.leadId)}
-                    </p>
-                    <p className="text-sm font-semibold text-secondary mt-2">
-                      {formatCurrency(deal.value)}
-                    </p>
-                    {deal.expectedCloseDate && (
-                      <p className="text-xs text-on-surface-variant mt-1">
-                        Close: {new Date(deal.expectedCloseDate).toLocaleDateString()}
-                      </p>
-                    )}
-                  </div>
-                ))}
-
-                {getDealsByStage(stage.id).length === 0 && (
-                  <div className="flex items-center justify-center h-32 border border-dashed border-gray-300 rounded-lg text-sm text-on-surface-variant">
-                    No deals
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{editingDeal ? 'Edit Deal' : 'Add New Deal'}</DialogTitle>
-          </DialogHeader>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {formError && (
-              <div className="rounded-lg bg-error/10 px-3 py-2 text-sm font-medium text-error">
-                {formError}
-              </div>
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="leadId">Lead</Label>
-              <Select
-                value={formData.leadId}
-                onValueChange={(value) => setFormData({ ...formData, leadId: value })}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select a lead" />
-                </SelectTrigger>
-                <SelectContent>
-                  {leads.map((lead) => (
-                    <SelectItem key={lead.id} value={lead.id}>
-                      {lead.fullName} {lead.companyName ? `— ${lead.companyName}` : ''}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <FieldError message={formErrors.leadId} />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="title">Deal Title</Label>
-              <Input
-                id="title"
-                value={formData.title}
-                onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                required
-              />
-              <FieldError message={formErrors.title} />
-            </div>
-
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="value">Value (IDR)</Label>
-                <Input
-                  id="value"
-                  type="number"
-                  value={formData.value}
-                  onChange={(e) => setFormData({ ...formData, value: Number(e.target.value) })}
-                  required
-                />
-                <FieldError message={formErrors.value} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="stage">Stage</Label>
-                <Select
-                  value={formData.pipelineStageId}
-                  onValueChange={(value) => setFormData({ ...formData, pipelineStageId: value })}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {stages.map((stage) => (
-                      <SelectItem key={stage.id} value={stage.id}>
-                        {stage.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="expectedCloseDate">Expected Close Date</Label>
-              <Input
-                id="expectedCloseDate"
-                type="date"
-                value={formData.expectedCloseDate}
-                onChange={(e) => setFormData({ ...formData, expectedCloseDate: e.target.value })}
-              />
-              <FieldError message={formErrors.expectedCloseDate} />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="notes">Notes</Label>
-              <Textarea
-                id="notes"
-                value={formData.notes}
-                onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-              />
-            </div>
-
-            <DialogFooter>
-              <Button type="button" variant="secondary" onClick={closeModal}>
-                Cancel
-              </Button>
-              <Button type="submit">{editingDeal ? 'Save Changes' : 'Add Deal'}</Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={isDeleteModalOpen} onOpenChange={setIsDeleteModalOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete Deal</DialogTitle>
-          </DialogHeader>
-          <p className="text-on-surface-variant">
-            Are you sure you want to delete {deletingDeal?.title || 'this deal'}?
-            This action cannot be undone.
+      {data.error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-error/10 px-4 py-3">
+          <p className="text-sm font-medium text-error">
+            Couldn&apos;t load {dealLabel.toLowerCase()}: {data.error}
           </p>
+          <Button size="sm" variant="secondary" onClick={data.retry}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {isFirstLoad ? (
+        !data.error && (
+          <div className="flex gap-4 overflow-hidden" aria-busy="true" aria-label={`Loading ${dealLabel.toLowerCase()}`}>
+            {[0, 1, 2, 3].map((column) => (
+              <div key={column} className="w-72 shrink-0 animate-pulse space-y-2 rounded-xl bg-surface-container-low p-3">
+                <div className="h-4 w-24 rounded bg-surface-container-highest" />
+                {[0, 1, 2].map((card) => (
+                  <div key={card} className="h-28 rounded-lg bg-surface-container" />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        <>
+          {deals.length === 0 && stages.length > 0 && !list.isBusy && !data.error && (
+            <div className="rounded-xl bg-surface-container-low p-6 text-center">
+              <p className="font-semibold text-primary">
+                {filtered ? `No ${dealLabel.toLowerCase()} match these filters` : `No ${dealLabel.toLowerCase()} yet`}
+              </p>
+              <p className="mt-1 text-sm text-on-surface-variant">
+                {filtered ? 'Remove a filter to see more.' : 'Add your first one to start tracking it.'}
+              </p>
+              <Button
+                className="mt-3"
+                size="sm"
+                variant="secondary"
+                onClick={filtered ? clearFilters : () => openForm(stages[0]?.id ?? '')}
+              >
+                {filtered ? 'Clear all' : `Add ${entity.toLowerCase()}`}
+              </Button>
+            </div>
+          )}
+          <Board
+            deals={deals}
+            stages={stages}
+            isBusy={list.isBusy}
+            onOpen={openPanel}
+            onMove={requestMove}
+            onEdit={openEdit}
+            onDelete={setDeletingDeal}
+            renderFooter={(stage) => (
+              <QuickAdd
+                stage={stage}
+                entity={entity}
+                leads={leads}
+                onFullForm={openForm}
+                onCreated={(deal) => {
+                  toast({ message: `${deal.title} added` });
+                  list.reload();
+                }}
+              />
+            )}
+          />
+        </>
+      )}
+
+      <DealPanel
+        dealId={panelId}
+        pendingDeal={panelId ? store.getPending(panelId) : undefined}
+        revision={(panelId ? store.getRevision(panelId) : 0) + panelReloads}
+        stages={stagesFor}
+        onClose={closePanel}
+        onMove={requestMove}
+        onEdit={openEdit}
+        onDelete={setDeletingDeal}
+        onActivity={list.reload}
+      />
+
+      <DealFormDialog
+        target={formTarget}
+        entity={entity}
+        stages={formTarget?.deal ? stagesFor(formTarget.deal.pipelineId) : stages}
+        leads={leads}
+        onClose={() => setFormTarget(null)}
+        onSaved={handleSaved}
+      />
+
+      <StageConfirmDialog
+        pending={pendingClose}
+        onCancel={() => setPendingClose(null)}
+        onConfirm={(options) => {
+          if (pendingClose) void commitMove(pendingClose.deal, pendingClose.stage, options);
+          setPendingClose(null);
+        }}
+      />
+
+      <Dialog open={!!deletingDeal} onOpenChange={(open) => !open && setDeletingDeal(null)}>
+        <DialogContent className={DIALOG}>
+          <DialogHeader>
+            <DialogTitle>Delete {entity.toLowerCase()}</DialogTitle>
+            <DialogDescription>
+              Delete {deletingDeal?.title}? This can&apos;t be undone.
+            </DialogDescription>
+          </DialogHeader>
           <DialogFooter>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setIsDeleteModalOpen(false);
-                setDeletingDeal(null);
-              }}
-            >
+            <Button variant="secondary" onClick={() => setDeletingDeal(null)}>
               Cancel
             </Button>
-            <Button variant="default" onClick={handleDelete}>
+            <Button disabled={isDeleting} onClick={handleDelete}>
               Delete
             </Button>
           </DialogFooter>
