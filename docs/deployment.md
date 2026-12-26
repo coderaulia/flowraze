@@ -2,15 +2,17 @@
 
 This guide covers deploying FlowRaze on a Linux VPS (Ubuntu 22.04) using PM2 for the backend and Nginx as the reverse proxy and frontend host.
 
+For an optional serverless deployment on Cloudflare Workers and Pages, see [docs/deployment-cloudflare.md](./deployment-cloudflare.md).
+
 ## Prerequisites
 
 Install the following on your server:
 
 - Node.js 22.23.4+ or 24.22.1+ (LTS) — *Required: patches critical CVE-2026-111497 Brotli RCE & October 2026 security flaws*
-- npm 9+ or pnpm 8+
+- pnpm 8+
 - PostgreSQL 14+
 - Nginx
-- PM2 — `npm install -g pm2`
+- PM2 — `pnpm add -g pm2`
 
 ### Security Advisory & Required Node.js Upgrades (October 2026)
 
@@ -57,7 +59,7 @@ GRANT ALL PRIVILEGES ON DATABASE flowraze TO flowraze_user;
 ```bash
 git clone <repository-url> /var/www/flowraze
 cd /var/www/flowraze
-npm install
+pnpm install
 ```
 
 ## 3. Environment Variables
@@ -72,7 +74,10 @@ NODE_ENV=production
 ALLOWED_ORIGINS="https://yourdomain.com,https://www.yourdomain.com"
 APP_URL="https://yourdomain.com"
 
-# Optional SMTP. Without these, verification/reset/invite email bodies are logged.
+# Optional email delivery. Set RESEND_API_KEY (preferred) or SMTP_* below.
+# In production, if no provider is configured, emails are not sent and a warning is logged.
+# RESEND_API_KEY="re_your_api_key"
+# EMAIL_FROM="noreply@yourdomain.com"
 SMTP_HOST="smtp.example.com"
 SMTP_PORT=587
 SMTP_USER="smtp_user"
@@ -95,7 +100,7 @@ VITE_API_URL=https://api.yourdomain.com
 ## 4. Build
 
 ```bash
-npm run build
+pnpm run build
 ```
 
 Output: `apps/web/dist` (frontend), `apps/api/dist` (backend).
@@ -104,12 +109,12 @@ Output: `apps/web/dist` (frontend), `apps/api/dist` (backend).
 
 ```bash
 cd apps/api
-npm run prisma:generate
-npm run prisma:deploy
-npm run prisma:seed   # optional, fresh installs only
+pnpm run prisma:generate
+pnpm run prisma:deploy
+pnpm run prisma:seed   # optional, fresh installs only
 ```
 
-For a fresh production install, seed data creates demo users and sample companies. Skip `npm run prisma:seed` when deploying to a real customer database unless you intentionally want the demo records.
+For a fresh production install, seed data creates demo users and sample companies. Skip `pnpm run prisma:seed` when deploying to a real customer database unless you intentionally want the demo records.
 
 ## 6. Start the Backend
 
@@ -164,7 +169,44 @@ sudo nginx -t
 sudo systemctl restart nginx
 ```
 
-## 8. HTTPS (Recommended)
+## 8. Putting the VPS Behind Cloudflare's Proxy (Optional)
+
+If your VPS sits behind Cloudflare's orange-cloud proxy, Nginx sees Cloudflare's edge IPs instead of end-user IPs. Without restoring the original visitor IP, all users collapse onto Cloudflare's IP ranges and share auth rate limits.
+
+1. Create `/etc/nginx/conf.d/cloudflare-realip.conf` using the current IPv4 and IPv6 ranges published at [https://www.cloudflare.com/ips](https://www.cloudflare.com/ips) (`https://www.cloudflare.com/ips-v4` and `https://www.cloudflare.com/ips-v6`):
+
+```nginx
+# Cloudflare IPv4 & IPv6 ranges — keep in sync with https://www.cloudflare.com/ips
+set_real_ip_from 173.245.48.0/20;
+set_real_ip_from 103.21.244.0/22;
+set_real_ip_from 103.22.200.0/22;
+set_real_ip_from 103.31.4.0/22;
+set_real_ip_from 141.101.64.0/18;
+set_real_ip_from 108.162.192.0/18;
+set_real_ip_from 190.93.240.0/20;
+set_real_ip_from 188.114.96.0/20;
+set_real_ip_from 197.234.240.0/22;
+set_real_ip_from 198.41.128.0/17;
+set_real_ip_from 162.158.0.0/15;
+set_real_ip_from 104.16.0.0/13;
+set_real_ip_from 104.24.0.0/14;
+set_real_ip_from 172.64.0.0/13;
+set_real_ip_from 131.0.72.0/22;
+set_real_ip_from 2400:cb00::/32;
+set_real_ip_from 2606:4700::/32;
+set_real_ip_from 2803:f800::/32;
+set_real_ip_from 2405:b500::/32;
+set_real_ip_from 2405:8100::/32;
+set_real_ip_from 2a06:98c0::/29;
+set_real_ip_from 2c0f:f248::/32;
+
+real_ip_header CF-Connecting-IP;
+```
+
+2. Firewall inbound TCP ports **80** and **443** on the VPS (via UFW, iptables, or your VPS provider's cloud firewall) so **only** Cloudflare's published IP ranges can reach Nginx directly. Otherwise, attackers can bypass Cloudflare and spoof `CF-Connecting-IP`.
+3. Test and reload Nginx (`sudo nginx -t && sudo systemctl reload nginx`). Because Nginx runs on loopback and forwards the restored `$remote_addr` in `X-Forwarded-For`, Express's `trust proxy: 'loopback'` continues to key rate limits on the real client IP.
+
+## 9. HTTPS (Recommended)
 
 Use Certbot to issue Let's Encrypt certificates for both domains:
 
@@ -173,7 +215,7 @@ sudo apt install certbot python3-certbot-nginx
 sudo certbot --nginx -d yourdomain.com -d www.yourdomain.com -d api.yourdomain.com
 ```
 
-## 9. Post-Deploy Checks
+## 10. Post-Deploy Checks
 
 ```bash
 curl https://api.yourdomain.com/api/health

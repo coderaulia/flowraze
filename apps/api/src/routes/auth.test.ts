@@ -286,6 +286,31 @@ test('auth rate limits are tracked per forwarded client IP', async () => {
   });
 });
 
+test('auth rate limits preserve default IPv6 /56 subnet grouping', async () => {
+  resetMocks();
+
+  await withServer(async (baseUrl) => {
+    const attempt = async (forwardedFor: string) => {
+      const response = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': forwardedFor },
+        body: '{}',
+      });
+      await response.text();
+      return response.status;
+    };
+
+    // Five different hosts within the same /56 share one quota
+    for (let i = 1; i <= 5; i += 1) {
+      assert.equal(await attempt(`2001:db8:abcd:1200::${i}`), 400);
+    }
+    assert.equal(await attempt('2001:db8:abcd:1200::99'), 429);
+
+    // An address in a different /56 gets its own quota
+    assert.equal(await attempt('2001:db8:abcd:1300::1'), 400);
+  });
+});
+
 // ─── GET /me Tests ────────────────────────────────────────────────────────────
 
 test('GET /api/auth/me returns current user with valid token', async () => {

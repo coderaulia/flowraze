@@ -1,8 +1,12 @@
 import type { Prisma, WebhookEvent } from '@prisma/client';
 import prisma from '../prisma/index.js';
+import { runInBackground } from '../runtime.js';
 import { signWebhookPayload } from './security.js';
 
 const MAX_RETRIES = 5;
+// How long a claimed delivery is hidden from other processors. Must exceed the 10 s
+// fetch timeout; a delivery whose processor was killed is retried once it expires.
+const CLAIM_LEASE_MS = 2 * 60 * 1000;
 
 function getNextRetryAt(retryCount: number): Date {
   const baseDelayMs = 60 * 1000; // 1 minute
@@ -11,12 +15,20 @@ function getNextRetryAt(retryCount: number): Date {
 }
 
 export async function processWebhookDelivery(deliveryId: string) {
+  // Atomic claim: only one caller can move a due delivery's nextRetryAt into the future.
+  const now = Date.now();
+  const claim = await prisma.webhookDelivery.updateMany({
+    where: { id: deliveryId, status: 'pending', nextRetryAt: { lte: new Date(now) } },
+    data: { nextRetryAt: new Date(now + CLAIM_LEASE_MS) },
+  });
+  if (claim.count !== 1) return;
+
   const delivery = await prisma.webhookDelivery.findUnique({
     where: { id: deliveryId },
     include: { endpoint: true },
   });
 
-  if (!delivery || delivery.status === 'success') return;
+  if (!delivery) return;
 
   const endpoint = delivery.endpoint;
   const body = JSON.stringify({
@@ -130,9 +142,7 @@ export async function dispatchWebhookEvent(event: WebhookEvent, payload: Prisma.
 
   // Trigger processing asynchronously in the background
   for (const delivery of deliveries) {
-    processWebhookDelivery(delivery.id).catch((err) => {
-      console.error(`Failed to process webhook delivery ${delivery.id}`, err);
-    });
+    runInBackground(`Webhook delivery ${delivery.id}`, processWebhookDelivery(delivery.id));
   }
 }
 

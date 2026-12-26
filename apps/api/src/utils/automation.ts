@@ -1,8 +1,12 @@
 import type { AutomationActionType, AutomationTriggerEvent, Prisma } from '@prisma/client';
 import prisma from '../prisma/index.js';
+import { runInBackground } from '../runtime.js';
 import { requireSafeHttpUrl } from './request.js';
 
 const MAX_RETRIES = 3;
+// Actions are not idempotent, so a 'running' run is only treated as dead after a lease far
+// longer than any action can take (also the Workers cron wall-clock limit).
+const RUN_LEASE_MS = 15 * 60 * 1000;
 const ACTIVITY_TYPES = ['note', 'call', 'follow_up'] as const;
 const LEAD_STATUSES = ['new', 'contacted', 'qualified', 'unqualified'] as const;
 
@@ -210,21 +214,17 @@ async function runAction(companyId: string, actionType: AutomationActionType, pa
 }
 
 export async function processAutomationRun(runId: string) {
-  // Use a transaction to atomically claim the run (prevents concurrent processing)
-  const run = await prisma.$transaction(async (tx) => {
-    const found = await tx.automationRun.findUnique({
-      where: { id: runId },
-      include: { rule: true },
-    });
+  // Atomic claim. While a run is 'running', nextRetryAt holds its lease expiry.
+  const now = Date.now();
+  const claim = await prisma.automationRun.updateMany({
+    where: { id: runId, status: 'pending', nextRetryAt: { lte: new Date(now) } },
+    data: { status: 'running', error: null, nextRetryAt: new Date(now + RUN_LEASE_MS) },
+  });
+  if (claim.count !== 1) return;
 
-    if (!found || found.status === 'success' || found.status === 'running') return null;
-
-    await tx.automationRun.update({
-      where: { id: found.id },
-      data: { status: 'running', error: null },
-    });
-
-    return found;
+  const run = await prisma.automationRun.findUnique({
+    where: { id: runId },
+    include: { rule: true },
   });
 
   if (!run) return;
@@ -269,7 +269,24 @@ export async function processAutomationRun(runId: string) {
   }
 }
 
+/** Requeues runs whose processor died mid-run; each interruption counts as an attempt. */
+async function recoverStaleAutomationRuns() {
+  const expired = { status: 'running' as const, nextRetryAt: { lte: new Date() } };
+  const interrupted = { retryCount: { increment: 1 }, error: 'Automation run was interrupted' };
+
+  await prisma.automationRun.updateMany({
+    where: { ...expired, retryCount: { gte: MAX_RETRIES - 1 } },
+    data: { ...interrupted, status: 'failed', nextRetryAt: null },
+  });
+  await prisma.automationRun.updateMany({
+    where: { ...expired, retryCount: { lt: MAX_RETRIES - 1 } },
+    data: { ...interrupted, status: 'pending', nextRetryAt: new Date() },
+  });
+}
+
 export async function processPendingAutomationRuns() {
+  await recoverStaleAutomationRuns();
+
   const runs = await prisma.automationRun.findMany({
     where: {
       status: 'pending',
@@ -303,9 +320,7 @@ export async function queueAutomationRun(
     },
   });
 
-  processAutomationRun(run.id).catch((error) => {
-    console.error(`Automation run ${run.id} failed to process`, error);
-  });
+  runInBackground(`Automation run ${run.id}`, processAutomationRun(run.id));
 
   return run;
 }

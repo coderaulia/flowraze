@@ -9,6 +9,7 @@ import { getQueryDate, getQueryString } from '../utils/query.js';
 import { dispatchWebhookEvent, toWebhookPayload } from '../utils/webhooks.js';
 import { dispatchAutomationEvent, toAutomationPayload } from '../utils/automation.js';
 import { activityScope, assertLeadVisible } from '../utils/data-scope.js';
+import { runInBackground } from '../runtime.js';
 
 const router = Router();
 const ACTIVITY_TYPES = ['note', 'call', 'follow_up'] as const;
@@ -101,12 +102,8 @@ router.post('/', async (req: AuthRequest, res, next) => {
       },
     });
 
-    void dispatchWebhookEvent('activity_created', toWebhookPayload({ activity }), req.companyId!).catch((error) => {
-      console.error('Activity webhook dispatch failed:', error);
-    });
-    void dispatchAutomationEvent(req.companyId!, 'activity_created', toAutomationPayload({ activity })).catch((error) => {
-      console.error('Activity automation dispatch failed:', error);
-    });
+    runInBackground('Activity webhook dispatch', dispatchWebhookEvent('activity_created', toWebhookPayload({ activity }), req.companyId!));
+    runInBackground('Activity automation dispatch', dispatchAutomationEvent(req.companyId!, 'activity_created', toAutomationPayload({ activity })));
 
     res.status(201).json({ success: true, data: activity });
   } catch (error) {

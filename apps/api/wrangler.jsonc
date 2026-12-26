@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "flowraze-api",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Express 4 ships iconv-lite 0.4 with browser stubs that crash under nodejs_compat.
+  "alias": { "iconv-lite": "./node_modules/iconv-lite/lib/index.js" },
+  // Wrangler inlines process.env.NODE_ENV at build time (seen as "development"), ignoring "vars".
+  // Pinned so a bundle can never log tokens or allow localhost webhook URLs.
+  "define": { "process.env.NODE_ENV": "\"production\"" },
+  "hyperdrive": [
+    { "binding": "HYPERDRIVE", "id": "REPLACE_WITH_HYPERDRIVE_ID" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "RATE_LIMITER", "class_name": "RateLimiter" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RateLimiter"] }],
+  "triggers": { "crons": ["* * * * *", "0 * * * *"] },
+  // Set JWT_SECRET via wrangler secret put. Optional integrations use
+  // RESEND_API_KEY, MIDTRANS_SERVER_KEY and MIDTRANS_CLIENT_KEY.
+  "vars": {
+    "NODE_ENV": "production",
+    "ALLOWED_ORIGINS": "https://app.example.com",
+    "APP_URL": "https://app.example.com",
+    "EMAIL_FROM": "noreply@example.com",
+    "MIDTRANS_PRODUCTION": "false"
+  }
+}

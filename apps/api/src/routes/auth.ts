@@ -9,6 +9,7 @@ import { requireEmail, requireObjectBody, requireString } from '../utils/request
 import { createOpaqueToken, hashSecret } from '../utils/security.js';
 import { sendVerificationEmail, sendPasswordResetEmail } from '../utils/email.js';
 import { getCompanyEntitlements } from '../utils/entitlements.js';
+import { RuntimeRateLimitStore } from '../utils/rate-limit-store.js';
 
 const router = Router();
 const PASSWORD_RESET_TTL_MINUTES = 30;
@@ -18,6 +19,7 @@ const authRateLimit = rateLimit({
   max: 5,
   standardHeaders: true,
   legacyHeaders: false,
+  store: new RuntimeRateLimitStore('auth:'),
   message: { success: false, error: 'Too many attempts. Try again in 15 minutes.' },
 });
 
@@ -27,6 +29,7 @@ const registerRateLimit = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
+  store: new RuntimeRateLimitStore('register:'),
   message: { success: false, error: 'Too many registration attempts. Try again in an hour.' },
 });
 

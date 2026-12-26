@@ -19,6 +19,7 @@ import { buildLeadImportCandidates } from '../utils/lead-import.js';
 import { dispatchWebhookEvent, toWebhookPayload } from '../utils/webhooks.js';
 import { dispatchAutomationEvent, toAutomationPayload } from '../utils/automation.js';
 import { assertCampaignInCompany, leadScope } from '../utils/data-scope.js';
+import { runInBackground } from '../runtime.js';
 
 const router = Router();
 const LEAD_STATUSES = ['new', 'contacted', 'qualified', 'unqualified'] as const;
@@ -210,14 +211,14 @@ router.post('/import', async (req: AuthRequest, res, next) => {
 
     // Dispatch events in the background (batched, not per-lead)
     if (created.length > 0) {
-      void Promise.allSettled(
+      runInBackground('Imported lead events', Promise.allSettled(
         created.map((lead) =>
           Promise.allSettled([
             dispatchWebhookEvent('lead_created', toWebhookPayload({ lead }), req.companyId!),
             dispatchAutomationEvent(req.companyId!, 'lead_created', toAutomationPayload({ lead })),
           ])
         )
-      );
+      ));
     }
 
     res.status(201).json({
@@ -310,12 +311,8 @@ router.post('/', async (req: AuthRequest, res, next) => {
       });
     });
 
-    void dispatchWebhookEvent('lead_created', toWebhookPayload({ lead }), req.companyId!).catch((error) => {
-      console.error('Lead webhook dispatch failed:', error);
-    });
-    void dispatchAutomationEvent(req.companyId!, 'lead_created', toAutomationPayload({ lead })).catch((error) => {
-      console.error('Lead automation dispatch failed:', error);
-    });
+    runInBackground('Lead webhook dispatch', dispatchWebhookEvent('lead_created', toWebhookPayload({ lead }), req.companyId!));
+    runInBackground('Lead automation dispatch', dispatchAutomationEvent(req.companyId!, 'lead_created', toAutomationPayload({ lead })));
 
     res.status(201).json({ success: true, data: lead });
   } catch (error) {
@@ -360,12 +357,8 @@ router.put('/:id', async (req: AuthRequest, res, next) => {
       },
     });
 
-    void dispatchWebhookEvent('lead_updated', toWebhookPayload({ lead }), req.companyId!).catch((error) => {
-      console.error('Lead updated webhook dispatch failed:', error);
-    });
-    void dispatchAutomationEvent(req.companyId!, 'lead_updated', toAutomationPayload({ lead })).catch((error) => {
-      console.error('Lead updated automation dispatch failed:', error);
-    });
+    runInBackground('Lead updated webhook dispatch', dispatchWebhookEvent('lead_updated', toWebhookPayload({ lead }), req.companyId!));
+    runInBackground('Lead updated automation dispatch', dispatchAutomationEvent(req.companyId!, 'lead_updated', toAutomationPayload({ lead })));
 
     res.json({ success: true, data: lead });
   } catch (error) {
@@ -385,9 +378,7 @@ router.delete('/:id', async (req: AuthRequest, res, next) => {
     }
 
     await prisma.lead.delete({ where: { id: existingLead.id } });
-    void dispatchWebhookEvent('lead_deleted', toWebhookPayload({ id: existingLead.id }), req.companyId!).catch((error) => {
-      console.error('Lead deleted webhook dispatch failed:', error);
-    });
+    runInBackground('Lead deleted webhook dispatch', dispatchWebhookEvent('lead_deleted', toWebhookPayload({ id: existingLead.id }), req.companyId!));
     res.json({ success: true, data: null });
   } catch (error) {
     next(error);

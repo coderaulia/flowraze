@@ -17,6 +17,7 @@ import { getQueryDate, getQueryNumber, getQueryString } from '../utils/query.js'
 import { dispatchWebhookEvent, toWebhookPayload } from '../utils/webhooks.js';
 import { dispatchAutomationEvent, toAutomationPayload } from '../utils/automation.js';
 import { assertLeadVisible, dealScope } from '../utils/data-scope.js';
+import { runInBackground } from '../runtime.js';
 
 const router = Router();
 const DEAL_STATUSES = ['active', 'closed'] as const;
@@ -211,19 +212,11 @@ router.post('/', async (req: AuthRequest, res, next) => {
     });
 
     // Fire-and-forget events outside the transaction
-    void dispatchWebhookEvent('deal_created', toWebhookPayload({ deal }), req.companyId!).catch((error) => {
-      console.error('Deal webhook dispatch failed:', error);
-    });
-    void dispatchAutomationEvent(req.companyId!, 'deal_created', toAutomationPayload({ deal })).catch((error) => {
-      console.error('Deal automation dispatch failed:', error);
-    });
+    runInBackground('Deal webhook dispatch', dispatchWebhookEvent('deal_created', toWebhookPayload({ deal }), req.companyId!));
+    runInBackground('Deal automation dispatch', dispatchAutomationEvent(req.companyId!, 'deal_created', toAutomationPayload({ deal })));
     if (deal.isWon) {
-      void dispatchWebhookEvent('deal_won', toWebhookPayload({ deal }), req.companyId!).catch((error) => {
-        console.error('Deal won webhook dispatch failed:', error);
-      });
-      void dispatchAutomationEvent(req.companyId!, 'deal_won', toAutomationPayload({ deal })).catch((error) => {
-        console.error('Deal won automation dispatch failed:', error);
-      });
+      runInBackground('Deal won webhook dispatch', dispatchWebhookEvent('deal_won', toWebhookPayload({ deal }), req.companyId!));
+      runInBackground('Deal won automation dispatch', dispatchAutomationEvent(req.companyId!, 'deal_won', toAutomationPayload({ deal })));
     }
 
     res.status(201).json({ success: true, data: deal });
@@ -294,41 +287,27 @@ router.put('/:id', async (req: AuthRequest, res, next) => {
     });
 
     // Fire-and-forget events outside the transaction
-    void dispatchWebhookEvent('deal_updated', toWebhookPayload({ deal }), req.companyId!).catch((error) => {
-      console.error('Deal updated webhook dispatch failed:', error);
-    });
+    runInBackground('Deal updated webhook dispatch', dispatchWebhookEvent('deal_updated', toWebhookPayload({ deal }), req.companyId!));
 
     if (!previousState.isWon && deal.isWon) {
-      void dispatchWebhookEvent('deal_won', toWebhookPayload({ deal }), req.companyId!).catch((error) => {
-        console.error('Deal won webhook dispatch failed:', error);
-      });
-      void dispatchAutomationEvent(req.companyId!, 'deal_won', toAutomationPayload({ deal })).catch((error) => {
-        console.error('Deal won automation dispatch failed:', error);
-      });
+      runInBackground('Deal won webhook dispatch', dispatchWebhookEvent('deal_won', toWebhookPayload({ deal }), req.companyId!));
+      runInBackground('Deal won automation dispatch', dispatchAutomationEvent(req.companyId!, 'deal_won', toAutomationPayload({ deal })));
     }
 
     if (!previousState.isLost && deal.isLost) {
-      void dispatchWebhookEvent('deal_lost', toWebhookPayload({ deal }), req.companyId!).catch((error) => {
-        console.error('Deal lost webhook dispatch failed:', error);
-      });
-      void dispatchAutomationEvent(req.companyId!, 'deal_lost', toAutomationPayload({ deal })).catch((error) => {
-        console.error('Deal lost automation dispatch failed:', error);
-      });
+      runInBackground('Deal lost webhook dispatch', dispatchWebhookEvent('deal_lost', toWebhookPayload({ deal }), req.companyId!));
+      runInBackground('Deal lost automation dispatch', dispatchAutomationEvent(req.companyId!, 'deal_lost', toAutomationPayload({ deal })));
     }
 
     if (body.pipelineStageId !== undefined && previousState.pipelineStageId !== deal.pipelineStageId) {
-      void dispatchWebhookEvent('deal_stage_changed', toWebhookPayload({
+      runInBackground('Deal stage changed webhook dispatch', dispatchWebhookEvent('deal_stage_changed', toWebhookPayload({
         deal,
         previousStageId: previousState.pipelineStageId,
-      }), req.companyId!).catch((error) => {
-        console.error('Deal stage changed webhook dispatch failed:', error);
-      });
-      void dispatchAutomationEvent(req.companyId!, 'deal_stage_changed', toAutomationPayload({
+      }), req.companyId!));
+      runInBackground('Deal stage changed automation dispatch', dispatchAutomationEvent(req.companyId!, 'deal_stage_changed', toAutomationPayload({
         deal,
         previousStageId: previousState.pipelineStageId,
-      })).catch((error) => {
-        console.error('Deal stage changed automation dispatch failed:', error);
-      });
+      })));
     }
 
     res.json({ success: true, data: deal });
@@ -349,9 +328,7 @@ router.delete('/:id', async (req: AuthRequest, res, next) => {
     }
 
     await prisma.deal.delete({ where: { id: existingDeal.id } });
-    void dispatchWebhookEvent('deal_deleted', toWebhookPayload({ id: existingDeal.id }), req.companyId!).catch((error) => {
-      console.error('Deal deleted webhook dispatch failed:', error);
-    });
+    runInBackground('Deal deleted webhook dispatch', dispatchWebhookEvent('deal_deleted', toWebhookPayload({ id: existingDeal.id }), req.companyId!));
     res.json({ success: true, data: null });
   } catch (error) {
     next(error);

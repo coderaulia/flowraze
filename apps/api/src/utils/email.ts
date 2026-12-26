@@ -1,4 +1,5 @@
-import nodemailer from 'nodemailer';
+const RESEND_API_URL = 'https://api.resend.com/emails';
+const RESEND_TIMEOUT_MS = 10_000;
 
 interface EmailOptions {
   to: string;
@@ -6,15 +7,58 @@ interface EmailOptions {
   html: string;
 }
 
+async function sendViaResend(
+  apiKey: string,
+  from: string,
+  { to, subject, html }: EmailOptions
+): Promise<void> {
+  const response = await fetch(RESEND_API_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      'Accept-Encoding': 'identity',
+      'User-Agent': 'flowraze-api/1.0',
+    },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      subject,
+      html,
+    }),
+    signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`Resend email delivery failed (HTTP ${response.status})`);
+  }
+
+  await response.body?.cancel().catch(() => undefined);
+}
+
 export async function sendEmail({ to, subject, html }: EmailOptions): Promise<void> {
+  const from = process.env.EMAIL_FROM || process.env.SMTP_FROM || 'noreply@flowraze.com';
+  const resendApiKey = process.env.RESEND_API_KEY?.trim();
+
+  if (resendApiKey) {
+    await sendViaResend(resendApiKey, from, { to, subject, html });
+    return;
+  }
+
   const host = process.env.SMTP_HOST;
   const port = parseInt(process.env.SMTP_PORT || '587', 10);
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
-  const from = process.env.SMTP_FROM || 'noreply@flowraze.com';
 
-  // If SMTP is not configured, we'll log the email (development fallback)
   if (!host || !user || !pass) {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn(
+        '[Email Delivery] No email provider configured (set RESEND_API_KEY or SMTP_*); email not sent.'
+      );
+      return;
+    }
+
     console.log('\n[Email Delivery Fallback]');
     console.log(`To: ${to}`);
     console.log(`Subject: ${subject}`);
@@ -22,6 +66,9 @@ export async function sendEmail({ to, subject, html }: EmailOptions): Promise<vo
     console.log('-------------------------\n');
     return;
   }
+
+  // Lazy-import nodemailer so importing this module runs no I/O (required on Workers).
+  const { default: nodemailer } = await import('nodemailer');
 
   const transporter = nodemailer.createTransport({
     host,

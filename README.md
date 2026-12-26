@@ -83,6 +83,7 @@ All seeded demo users use `admin123`.
 |----------|-------------|
 | [docs/api.md](docs/api.md) | Full API endpoint reference |
 | [docs/deployment.md](docs/deployment.md) | VPS deployment guide |
+| [docs/deployment-cloudflare.md](docs/deployment-cloudflare.md) | Cloudflare Workers & Pages deployment guide |
 | [docs/implementation-plan.md](docs/implementation-plan.md) | Multi-tenant implementation status and remaining hardening checklist |
 | [docs/manual.md](docs/manual.md) | User manual (Employee, Manager, Admin, Superadmin) |
 | [docs/missing-features.md](docs/missing-features.md) | Current missing features and roadmap gaps |

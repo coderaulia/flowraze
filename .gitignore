@@ -55,6 +55,8 @@ Thumbs.db
 *~
 
 # Database & Runtime scratch
+.wrangler/
+.dev.vars*
 *.sqlite
 *.sqlite3
 *.db

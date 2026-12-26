@@ -63,6 +63,13 @@ export async function processSubscriptionRenewals(): Promise<{
   });
 
   for (const account of reminderAccounts) {
+    // Claim by bumping updatedAt before sending, so a concurrent run skips this account.
+    const claim = await prisma.billingAccount.updateMany({
+      where: { id: account.id, status: 'active', updatedAt: { lt: reminderCutoff } },
+      data: { updatedAt: now },
+    });
+    if (claim.count !== 1) continue;
+
     const daysLeft = Math.ceil(
       ((account.subscriptionEndsAt?.getTime() ?? 0) - now.getTime()) / (24 * 60 * 60 * 1000)
     );
@@ -72,14 +79,6 @@ export async function processSubscriptionRenewals(): Promise<{
     }
 
     reminders++;
-  }
-
-  // Batch-update all reminder accounts' updatedAt to prevent re-processing
-  if (reminderAccounts.length > 0) {
-    await prisma.billingAccount.updateMany({
-      where: { id: { in: reminderAccounts.map((a) => a.id) } },
-      data: { updatedAt: now },
-    });
   }
 
   // 2. Batch-transition expired active subscriptions to past_due
@@ -113,24 +112,22 @@ export async function processSubscriptionRenewals(): Promise<{
     take: 50,
   });
 
-  if (overdueAccounts.length > 0) {
-    // Batch-cancel all overdue accounts
-    await prisma.billingAccount.updateMany({
-      where: { id: { in: overdueAccounts.map((a) => a.id) } },
+  for (const account of overdueAccounts) {
+    // Conditional per account: skips ones canceled by a concurrent run or paid since the read.
+    const claim = await prisma.billingAccount.updateMany({
+      where: { id: account.id, status: 'past_due', subscriptionEndsAt: { lte: graceCutoff } },
       data: {
         status: 'canceled',
         canceledAt: now,
         cancelReason: 'payment_failed',
       },
     });
+    if (claim.count !== 1) continue;
 
-    // Send cancellation emails
-    for (const account of overdueAccounts) {
-      for (const admin of account.company.users) {
-        await sendSubscriptionCanceledEmail(admin.email, admin.name, account.plan);
-      }
-      canceled++;
+    for (const admin of account.company.users) {
+      await sendSubscriptionCanceledEmail(admin.email, admin.name, account.plan);
     }
+    canceled++;
   }
 
   return { reminders, pastDue, canceled };

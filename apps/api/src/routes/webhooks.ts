@@ -15,6 +15,7 @@ import { getQueryBoolean } from '../utils/query.js';
 import { createWebhookSecret } from '../utils/security.js';
 import { dispatchWebhookEvent, processWebhookDelivery } from '../utils/webhooks.js';
 import { assertFeature, assertWebhookLimit } from '../utils/entitlements.js';
+import { runInBackground } from '../runtime.js';
 
 const router = Router();
 const WEBHOOK_EVENTS = ['lead_created', 'deal_created', 'deal_won', 'activity_created'] as const;
@@ -175,7 +176,7 @@ router.post('/:id/deliveries/:deliveryId/replay', async (req: AuthRequest, res, 
     });
 
     // We can run it in the background or immediately
-    processWebhookDelivery(delivery.id).catch(console.error);
+    runInBackground(`Webhook replay ${delivery.id}`, processWebhookDelivery(delivery.id));
 
     res.json({ success: true, data: { replayed: true } });
   } catch (error) {
